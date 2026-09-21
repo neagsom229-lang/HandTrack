@@ -1,65 +1,54 @@
 # Retrolens - Hand Tracking Filter & Portal
 
-Aplikasi filter kamera interaktif menggunakan gesture tangan (hand tracking) dengan MediaPipe dan OpenCV. Anda dapat membuat "portal" dengan jari Anda yang akan menerapkan berbagai filter menarik (Mono, Dual-Tone, Pixelate, Invert, Sepia, Blur, Thermal, Sketch, Glitch, Neon, Galaxy).
-
-## Persyaratan Sistem
-- Python 3.7 atau lebih baru
-- Webcam
-
-## Cara Install dan Menjalankan
-
-### 1. Clone Repository
-Pertama, clone repository ini ke komputer Anda dan masuk ke foldernya (ganti URL dengan link repository GitHub Anda):
-```bash
-git clone <URL_GITHUB_ANDA>
-cd <NAMA_FOLDER_REPO>
-```
-
-### 2. Buat Virtual Environment (Opsional tapi Sangat Disarankan)
-Gunakan virtual environment agar dependencies (library) tidak bentrok dengan project Python lainnya di komputer Anda.
-```bash
-# Untuk Windows
-python -m venv venv
-venv\Scripts\activate
-
-# Untuk macOS / Linux
-python3 -m venv venv
-source venv/bin/activate
-```
-
-### 3. Install Dependencies
-Install semua library Python yang dibutuhkan dengan menjalankan perintah berikut:
-```bash
-pip install -r requirements.txt
-```
-
-Atau jika Anda ingin menginstallnya secara manual satu per satu:
-```bash
-pip install opencv-python mediapipe numpy
-```
-
-### 4. Pastikan Model MediaPipe Tersedia
-Aplikasi ini membutuhkan dua file model dari MediaPipe yang seharusnya sudah ada di dalam repository ini:
-1. `hand_landmarker.task` (Untuk mendeteksi titik pada tangan)
-2. `selfie_segmenter.tflite` (Untuk filter Galaxy / memisahkan background)
-
-Jika file tersebut belum ada, pastikan untuk meletakkannya di dalam folder yang sama dengan file `main.py`.
-
-### 5. Jalankan Aplikasi
-Jalankan script utamanya dengan mengetik:
-```bash
-python main.py
-```
-*(Gunakan `python3 main.py` jika Anda menggunakan macOS/Linux dan tidak menggunakan virtual environment)*
-
-## Cara Penggunaan Fitur
-
-- **Membuka Portal:** Gunakan ujung telunjuk dan jempol dari **kedua** tangan Anda di depan kamera (total 4 jari). Sebuah portal berbentuk persegi empat akan terbentuk di antara keempat jari Anda, dan efek filter akan muncul di dalamnya.
-- **Mengganti Filter:** Ada beberapa cara untuk mengganti filter yang sedang aktif:
-  - Sentuhkan/dekatkan ujung jempol dan jari kelingking Anda.
-  - Atau, dekatkan ujung telunjuk dari kedua tangan Anda.
-- **Menutup Aplikasi:** Pastikan jendela kamera/Retrolens sedang aktif (diklik), kemudian tekan tombol **`q`** pada keyboard Anda untuk keluar dari aplikasi.
+An interactive real-time webcam filter application powered by computer vision and hand gesture tracking using **MediaPipe** and **OpenCV**. Create a dynamic virtual "portal" between your fingers to apply 11 distinct visual effects inside the framed area.
 
 ---
-**Catatan:** Pastikan ruangan memiliki pencahayaan yang cukup agar deteksi tangan dari kamera dapat bekerja dengan optimal.
-  
+
+## 📋 Features
+
+* **Precision Hand Tracking:** Powered by MediaPipe Hand Landmarker for smooth, multi-joint 21-point hand tracking.
+* **Interactive Portal Window:** Filters are applied dynamically only within the virtual 4-point bounding box formed between your hands.
+* **11 Visual Filters:** Mono, Dual-Tone, Pixelate, Invert, Sepia, Blur, Thermal, Sketch, Glitch, Neon, and Galaxy (AI background segmentation).
+* **Touchless Gesture Controls:** Switch filters and trigger effects without touching your keyboard or mouse.
+
+---
+
+## ⚙️ Prerequisites
+
+* **Python:** Version 3.7 or higher
+* **Hardware:** Functional webcam
+* **Operating System:** Windows, macOS, or Linux
+
+---
+
+## 📁 Project Structure
+
+Ensure your project directory is structured as follows before launching the application:
+
+```text
+python-handtrack/
+├── main.py                   # Main application script
+├── requirements.txt          # Python dependencies
+├── hand_landmarker.task      # Pre-trained MediaPipe hand landmark model
+├── selfie_segmenter.tflite   # Background segmentation model (Galaxy filter)
+└── README.md
+
+🚀 Installation & Setup
+1. Clone the Repository
+Clone the repository to your local machine and navigate into the project directory:
+
+git clone [https://github.com/neagsom229-lang/HandTrack.git](https://github.com/neagsom229-lang/HandTrack.git)
+cd HandTrack
+
+2. Create a Virtual Environment (Recommended)
+Isolate project dependencies to prevent version conflicts with your global Python environment:
+
+python -m venv venv
+venv\Scripts\activate
+/python3 -m venv venv
+source venv/bin/activate
+
+3. Install Dependencies
+Install all required libraries using requirements.txt:
+pip install -r requirements.txt
+
