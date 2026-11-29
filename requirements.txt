@@ -1,3 +1,14 @@
-opencv-python
-mediapipe
-numpy
+# Retrolens — pinned, mutually compatible set (Python 3.11/3.12 recommended).
+# numpy 2.3.5 satisfies OpenCV 4.14 (>=2), MediaPipe 1.2 and Ultralytics 8.4.
+numpy==2.3.5
+opencv-python==4.14.0.94
+opencv-contrib-python==4.14.0.94
+mediapipe==1.2.3
+torch==2.15.0
+torchvision==0.29.2
+ultralytics==8.4.220
+lap==0.5.14
+pytest>=8.0,<10
+
+# For CUDA on Windows/Linux, replace the torch/torchvision lines above with the
+# matching wheels from https://pytorch.org/get-started/locally/ (same versions).

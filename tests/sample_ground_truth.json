@@ -1,0 +1,11 @@
+{
+  "source": "video.mp4",
+  "note": "Example only. Replace with numbers you counted by hand for YOUR video. in_frame_peak = most objects of that class visible at once; total_unique = distinct track IDs seen in the whole clip; line/zone in/out = crossings of your drawn line/zone.",
+  "tolerance": 1,
+  "classes": {
+    "person": {"in_frame_peak": 3, "total_unique": 4},
+    "car": {"in_frame_peak": 2, "total_unique": 3}
+  },
+  "line": {"in": 2, "out": 1},
+  "zone": {"in": 2, "out": 1}
+}
