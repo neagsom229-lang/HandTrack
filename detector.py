@@ -75,11 +75,46 @@ class Detector:
 
     def _resolve_device(self) -> str:
         requested = (self.cfg.device or "auto").lower()
-        if requested != "auto":
-            return requested
-        device = self.auto_device()
-        LOGGER.info("Auto-selected device: %s", device)
-        return device
+        if requested == "auto":
+            device = self.auto_device()
+            LOGGER.info("Auto-selected device: %s", device)
+            return device
+
+        if requested.startswith("cuda"):
+            try:
+                import torch  # type: ignore
+
+                if not torch.cuda.is_available():
+                    LOGGER.warning(
+                        "Requested device '%s' but CUDA is unavailable; falling back to CPU",
+                        requested,
+                    )
+                    return "cpu"
+            except Exception as exc:  # pragma: no cover - environment dependent
+                LOGGER.warning(
+                    "Requested device '%s' but CUDA probe failed (%s); falling back to CPU",
+                    requested, exc,
+                )
+                return "cpu"
+
+        if requested.startswith("mps"):
+            try:
+                import torch  # type: ignore
+
+                if not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+                    LOGGER.warning(
+                        "Requested device '%s' but MPS is unavailable; falling back to CPU",
+                        requested,
+                    )
+                    return "cpu"
+            except Exception as exc:  # pragma: no cover - environment dependent
+                LOGGER.warning(
+                    "Requested device '%s' but MPS probe failed (%s); falling back to CPU",
+                    requested, exc,
+                )
+                return "cpu"
+
+        return requested
 
     def _resolve_classes(self, names: dict[int, str]) -> list[int] | None:
         """Turn requested names/ids into class indices known by this model."""
