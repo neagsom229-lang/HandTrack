@@ -1,0 +1,10 @@
+{
+  "source": "0",
+  "backend": 700,
+  "fourcc": "MJPG",
+  "width": 1280,
+  "height": 720,
+  "fps": 30.00003000003,
+  "measured_fps": 29.3,
+  "actual_fourcc": "YUY2"
+}

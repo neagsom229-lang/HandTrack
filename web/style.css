@@ -1,0 +1,49 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, sans-serif; color: #eef2f7; }
+#video, #overlay { position: absolute; background: #000; }
+#overlay { touch-action: none; cursor: crosshair; }
+.login {
+  position:absolute; z-index:5; top:50%; left:50%; transform:translate(-50%,-50%);
+  display:flex; gap:8px; padding:14px; border-radius:14px;
+  background:rgba(14,16,24,.92); border:1px solid #4a5a70;
+}
+.login.hidden { display:none; }
+.login input { padding:8px 10px; border-radius:9px; border:1px solid #4a5a70; background:#101725; color:#eef2f7; }
+.card {
+  position: absolute; top: 12px; left: 12px; width: min(280px, 44vw);
+  background: rgba(14,16,24,.78); border: 1px solid rgba(140,150,180,.35);
+  border-radius: 14px; padding: 12px 14px; backdrop-filter: blur(6px);
+  font-size: 13px; pointer-events: none;
+}
+.card .title { font-size: 11px; letter-spacing: .08em; color: #9fb0c4; }
+.person-row { display:flex; align-items:center; justify-content:space-between; margin-top:6px; color:#ffb24d; }
+.person-row b { font-size: 42px; line-height: 1; }
+.sub { color:#d9e4ef; margin-top:4px; }
+.sub b { color:#ffb24d; }
+#classes div { display:flex; justify-content:space-between; margin-top:3px; color:#c7d3e0; }
+.dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }
+.line { margin-top:8px; color:#ff8a8a; }
+.pill {
+  position:absolute; top:12px; right:12px; display:flex; gap:10px; align-items:center;
+  background:rgba(14,16,24,.78); border:1px solid rgba(140,150,180,.35);
+  border-radius:999px; padding:7px 12px; font-size:12px; pointer-events:none;
+}
+.pill i { width:8px; height:8px; border-radius:50%; background:#ff5b5b; display:inline-block; }
+.pill i.on { background:#38d67e; }
+.controls {
+  position:absolute; left:0; right:0; bottom:0; display:flex; gap:8px; flex-wrap:wrap;
+  align-items:center; padding:8px 12px calc(8px + env(safe-area-inset-bottom));
+  background:rgba(10,12,18,.82);
+}
+button {
+  border:1px solid #4a5a70; background:#20293a; color:#eaf1f8; border-radius:9px;
+  padding:8px 12px; font-size:13px; cursor:pointer;
+}
+button:disabled { opacity:.45; cursor:not-allowed; }
+.hint { font-size:11px; color:#9fb0c4; margin-left:auto; }
+@media (max-width: 640px) {
+  .card { width: 60vw; font-size: 11px; }
+  .person-row b { font-size: 30px; }
+  .pill { font-size: 10px; gap:6px; padding:5px 8px; }
+  .hint { display:none; }
+}

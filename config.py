@@ -34,6 +34,22 @@ def parse_rect(value: str | None) -> Rect | None:
         raise argparse.ArgumentTypeError(f"Invalid rectangle/line: {value!r}") from exc
 
 
+def parse_window_size(value: str | None) -> tuple[int, int] | None:
+    """Parse ``"WxH"`` (or ``"W,H"``) into ``(width, height)``."""
+    if not value:
+        return None
+    parts = value.lower().replace("x", ",").replace(" ", "").split(",")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError(f"Expected WxH, got: {value!r}")
+    try:
+        width, height = int(parts[0]), int(parts[1])
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid window size: {value!r}") from exc
+    if width < 160 or height < 120:
+        raise argparse.ArgumentTypeError("Window must be at least 160x120")
+    return width, height
+
+
 def parse_classes(value: str) -> tuple[str, ...] | None:
     """Return requested class names/ids, or ``None`` meaning *all classes*."""
     if not value or value.strip().lower() in {"all", "*", "none"}:
@@ -52,6 +68,7 @@ class CameraConfig:
     fps: int = 30
     fourcc: str = "MJPG"
     buffer_size: int = 1
+    reprobe: bool = False
     max_reconnect_wait: float = 2.0
     max_failures: int = 12
 
@@ -67,7 +84,8 @@ class DetectorConfig:
 
     model: str = "yolo11n"
     weights: str | None = None
-    imgsz: int = 640
+    imgsz: int = 480
+    frame_skip: int = 2  # run the detector every Nth frame (1 = every frame)
     conf: float = 0.50
     iou: float = 0.50
     classes: tuple[str, ...] | None = field(default_factory=lambda: parse_classes("person,car,bottle,cup,chair"))
@@ -76,6 +94,7 @@ class DetectorConfig:
     max_accuracy: bool = False
     tracker: str = "bytetrack.yaml"
     export: str | None = None
+    no_auto_export: bool = False
 
     @property
     def weights_path(self) -> str:
@@ -116,6 +135,14 @@ class AppConfig:
     portal: PortalConfig = field(default_factory=PortalConfig)
     mode: str = "both"  # counting | portal | both
     display: bool = True
+    window_size: tuple[int, int] | None = None  # explicit WxH; None = auto-fit
+    window_scale: float = 0.85  # fraction of usable screen when auto-fitting
+    fullscreen: bool = False
+    show_hints: bool = True
+    selftest: bool = False
+    frames: int = 0
+    no_auto_export: bool = False
+    list_cameras: bool = False
     duration: float = 0.0  # >0 stops automatically (used by benchmark.py)
     show: bool = False  # benchmark.py: force a window even while benchmarking
     verbose: bool = False
@@ -147,7 +174,9 @@ class AppConfig:
                        help="YOLO11 model size (n/s/m recommended)")
         p.add_argument("--weights", default=None, help="custom .pt / exported model path (overrides --model)")
         p.add_argument("--engine", default=None, help="alias for --weights (exported ONNX/TensorRT/OpenVINO model)")
-        p.add_argument("--imgsz", type=int, default=640, help="inference resolution; boxes are mapped to the display frame")
+        p.add_argument("--imgsz", type=int, default=480, help="inference resolution; boxes are mapped to the display frame")
+        p.add_argument("--frame-skip", type=int, default=2,
+                       help="run the detector every Nth frame (1 = every frame)")
         p.add_argument("--conf", type=float, default=0.50, help="confidence threshold (live adjustable with +/-)")
         p.add_argument("--iou", type=float, default=0.50, help="IoU/NMS threshold (live adjustable with [/])")
         p.add_argument("--classes", default="person,car,bottle,cup,chair",
@@ -178,6 +207,18 @@ class AppConfig:
         p.add_argument("--export", choices=["onnx", "tensorrt", "openvino"], default=None,
                        help="export the model then exit")
         p.add_argument("--no-display", action="store_true", help="headless (no window; ideal for video/benchmark)")
+        p.add_argument("--window-size", default=None, help='display window "WxH" (default: auto-fit screen)')
+        p.add_argument("--window-scale", type=float, default=0.85,
+                       help="fraction of usable screen for auto-fit window")
+        p.add_argument("--fullscreen", action="store_true", help="start in fullscreen (toggle with w)")
+        p.add_argument("--no-hints", action="store_true", help="hide the bottom hint bar at startup")
+        p.add_argument("--selftest", action="store_true",
+                       help="headless full-pipeline self-test, writes selftest_out/ PNGs")
+        p.add_argument("--frames", type=int, default=0, help="stop after N frames (used by --selftest)")
+        p.add_argument("--no-auto-export", action="store_true",
+                       help="disable first-run ONNX/OpenVINO benchmarking")
+        p.add_argument("--reprobe", action="store_true", help="ignore the cached camera profile")
+        p.add_argument("--list-cameras", action="store_true", help="enumerate cameras and exit")
         p.add_argument("--duration", type=float, default=0.0, help="auto-stop after N seconds (0 = run forever)")
         p.add_argument("--show", action="store_true", help="force a display window (benchmark.py)")
         p.add_argument("-v", "--verbose", action="store_true")
@@ -194,11 +235,13 @@ class AppConfig:
                 height=args.height,
                 fps=args.fps,
                 fourcc=args.fourcc,
+                reprobe=args.reprobe,
             ),
             detector=DetectorConfig(
                 model=args.model,
                 weights=weights,
                 imgsz=args.imgsz,
+                frame_skip=max(1, args.frame_skip),
                 conf=args.conf,
                 iou=args.iou,
                 classes=parse_classes(args.classes),
@@ -207,6 +250,7 @@ class AppConfig:
                 max_accuracy=args.max_accuracy,
                 tracker=args.tracker,
                 export=args.export,
+                no_auto_export=args.no_auto_export,
             ),
             counting=CountingConfig(
                 min_hits=args.min_hits,
@@ -224,6 +268,14 @@ class AppConfig:
             ),
             mode=args.mode,
             display=not args.no_display and not args.export,
+            window_size=parse_window_size(args.window_size),
+            window_scale=min(1.0, max(0.2, args.window_scale)),
+            fullscreen=args.fullscreen,
+            show_hints=not args.no_hints,
+            selftest=args.selftest,
+            frames=max(0, args.frames),
+            no_auto_export=args.no_auto_export,
+            list_cameras=args.list_cameras,
             duration=max(0.0, args.duration),
             show=args.show,
             verbose=args.verbose,

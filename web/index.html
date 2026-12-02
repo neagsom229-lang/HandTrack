@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Retrolens — Live Counting</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+
+  <div class="login" id="login">
+    <input id="password" type="password" placeholder="Server password" autocomplete="current-password">
+    <button id="login-btn">Log in</button>
+  </div>
+
+  <section class="card" id="stats">
+    <div class="title">RETROLENS / LIVE COUNT</div>
+    <div class="person-row"><span>PERSON</span><b id="person">0</b></div>
+    <div class="sub">Total unique <b id="person-total">0</b></div>
+    <div id="classes"></div>
+    <div class="line" id="line-counts">LINE  IN 0  OUT 0</div>
+  </section>
+
+  <div class="pill" id="pill">
+    <i id="dot"></i><span id="status">disconnected</span>
+    <span id="fps">0 fps</span><span id="latency">0 ms</span><span id="camera">--</span>
+  </div>
+
+  <div class="controls">
+    <button id="start">Start</button>
+    <button id="stop" disabled>Stop</button>
+    <button id="reset">Reset counts</button>
+    <button id="conf-down">Confidence -</button>
+    <button id="conf-up">Confidence +</button>
+    <span class="hint">Drag the red line ends to move the count line</span>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

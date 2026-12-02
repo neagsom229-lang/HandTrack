@@ -1,0 +1,22 @@
+# Usage: DOMAIN=count.example.com docker compose -f docker-compose.yml -f docker-compose.https.yml --env-file .env up -d
+# Caddy terminates TLS and proxies HTTP + WebSocket upgrade to the app.
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: retrolens-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./deploy/aws/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - retrolens
+
+volumes:
+  caddy_data:
+  caddy_config:

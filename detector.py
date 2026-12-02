@@ -8,11 +8,12 @@ size instead.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -255,3 +256,66 @@ class Detector:
     def close(self) -> None:
         """Release model resources (best effort)."""
         self.model = None
+
+
+def maybe_auto_export(cfg: DetectorConfig) -> None:
+    """Benchmark ONNX vs PyTorch on CPU once, cache the winner in ``models/``.
+
+    This is a no-op when the optional ONNX extras are not installed, on GPU,
+    or when ``--no-auto-export`` is set. Failures never stop the app.
+    """
+    if cfg.no_auto_export or cfg.export:
+        return
+    if cfg.device.lower() not in {"auto", "cpu"}:
+        return
+    import importlib.util
+
+    if importlib.util.find_spec("onnxruntime") is None or importlib.util.find_spec("onnx") is None:
+        LOGGER.info("Auto-export skipped (optional extras missing: pip install onnx onnxruntime)")
+        return
+
+    cache_dir = Path("models")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    marker = cache_dir / "auto_export.json"
+    try:
+        if marker.is_file():
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            winner = Path(str(data.get("path", "")))
+            if data.get("winner") == "onnx" and winner.is_file():
+                cfg.weights = str(winner)
+                LOGGER.info("Using cached ONNX model: %s", winner)
+                return
+        temp = Detector(replace(cfg, export=None, no_auto_export=True))
+        temp.load()
+        if temp.device != "cpu" or temp.model is None:
+            temp.close()
+            return
+        dummy = np.zeros((cfg.imgsz, cfg.imgsz, 3), dtype=np.uint8)
+
+        def bench(model: Detector) -> float:
+            for _ in range(2):
+                model.model(dummy, imgsz=cfg.imgsz, conf=cfg.conf, iou=cfg.iou, verbose=False)
+            started = time.perf_counter()
+            for _ in range(5):
+                model.model(dummy, imgsz=cfg.imgsz, conf=cfg.conf, iou=cfg.iou, verbose=False)
+            return (time.perf_counter() - started) / 5.0 * 1000.0
+
+        torch_ms = bench(temp)
+        path = temp.model.export(format="onnx", imgsz=cfg.imgsz, device="cpu")
+        onnx_cfg = replace(cfg, weights=str(path), export=None, no_auto_export=True)
+        onnx_det = Detector(onnx_cfg)
+        onnx_det.load()
+        onnx_ms = bench(onnx_det)
+        best = "onnx" if onnx_ms < torch_ms * 0.9 else "pytorch"
+        marker.write_text(json.dumps({
+            "winner": best, "path": str(path),
+            "torch_ms": round(torch_ms, 2), "onnx_ms": round(onnx_ms, 2),
+        }, indent=2), encoding="utf-8")
+        LOGGER.info("Auto-export benchmark: torch %.1f ms vs ONNX %.1f ms -> %s",
+                    torch_ms, onnx_ms, best)
+        if best == "onnx":
+            cfg.weights = str(path)
+        onnx_det.close()
+        temp.close()
+    except Exception as exc:
+        LOGGER.warning("Auto-export skipped after error: %s", exc)

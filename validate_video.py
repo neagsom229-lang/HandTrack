@@ -66,8 +66,10 @@ def run(argv: Sequence[str] | None = None) -> int:
     tolerance = int(gt.get("tolerance", 0))
 
     pipeline = Pipeline(cfg)
+    pipeline.record_snapshots = True
     pipeline.run()  # camera.eof stops the pipeline when the video ends
     snapshot = pipeline.final_counts()
+    snapshots = pipeline.snapshots
 
     checks: list[tuple[str, int, int, bool]] = []
     for class_name, expected in gt.get("classes", {}).items():
@@ -95,10 +97,36 @@ def run(argv: Sequence[str] | None = None) -> int:
     print(f"{'metric':<28} {'predicted':>9} {'expected':>9}  result")
     for name, predicted, expected, ok in checks:
         print(f"{name:<28} {predicted:>9} {expected:>9}  {'PASS' if ok else 'FAIL'}")
+    interval_rows: list[dict[str, float]] = []
+    intervals = gt.get("intervals")
+    if intervals:
+        print(f"\n{'interval':<16} {'pred_peak':>9} {'true_peak':>9} {'pred_total':>10} {'true_total':>10} {'error %':>8}")
+        previous_total = 0
+        for item in intervals:
+            start, end = int(item["start"]), int(item["end"])
+            subset = snapshots[start:end]
+            pred_peak = max((s.peak_in_frame.get("person", 0) for s in subset), default=0)
+            cumulative_total = subset[-1].total_unique.get("person", 0) if subset else previous_total
+            pred_total = max(0, cumulative_total - previous_total)
+            previous_total = cumulative_total
+            true_peak = int(item.get("person_peak", 0))
+            true_total = int(item.get("person_total", 0))
+            error = 100.0 * abs(pred_total - true_total) / max(1, true_total)
+            row = {
+                "interval": f"{start}-{end}", "pred_peak": pred_peak, "true_peak": true_peak,
+                "pred_total": pred_total, "true_total": true_total, "error_pct": round(error, 1),
+            }
+            interval_rows.append(row)
+            print(f"{row['interval']:<16} {pred_peak:>9} {true_peak:>9} "
+                  f"{pred_total:>10} {true_total:>10} {error:>7.1f}%")
+        mean_error = sum(row["error_pct"] for row in interval_rows) / len(interval_rows)
+        print(f"mean interval error: {mean_error:.1f}%\n")
+
     passed = all(ok for _, _, _, ok in checks)
     print(f"Tolerance +/-{tolerance} -> {'ALL CHECKS PASSED' if passed else 'MISMATCH'}\n")
 
     report = {
+        "intervals": interval_rows,
         "source": cfg.camera.source,
         "ground_truth": str(gt_path),
         "predicted": snapshot.to_dict(),

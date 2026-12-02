@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .env
 .DS_Store
+
+# Docker image archives
+*.tar
+*.tar.gz

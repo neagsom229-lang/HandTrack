@@ -1,0 +1,44 @@
+{
+  "elapsed_s": 7.39,
+  "source": "0",
+  "resolution": "1280x720",
+  "camera_fps_readback": 30.00003000003,
+  "model": "yolo11n.pt",
+  "imgsz": 480,
+  "device": "cpu",
+  "frames_rendered": 0,
+  "dropped_frames": 3,
+  "capture_fps": {
+    "avg": 0.0,
+    "min": 0.0,
+    "worst_interval_ms": 0.0
+  },
+  "display_fps": {
+    "avg": 0.0,
+    "min": 0.0,
+    "worst_interval_ms": 0.0
+  },
+  "latency_ms": {
+    "inference": {
+      "n": 0,
+      "mean": 0.0,
+      "min": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "hand_tracking": {
+      "n": 0,
+      "mean": 0.0,
+      "min": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "render": {
+      "n": 0,
+      "mean": 0.0,
+      "min": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    }
+  }
+}

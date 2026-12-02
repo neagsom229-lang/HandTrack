@@ -1,0 +1,11 @@
+# Retrolens web service (Python 3.12). Torch/torchvision come from the Docker
+# base image (GPU) or are installed explicitly in Dockerfile.cpu.
+fastapi==0.165.0
+uvicorn==0.55.0
+httpx==0.29.0
+websockets==17.4
+numpy==2.3.5
+opencv-python-headless==4.14.0.94
+ultralytics==8.4.220
+lap==0.5.14
+pytest>=8.0,<10

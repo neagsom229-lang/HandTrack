@@ -1,0 +1,16 @@
+.git
+.gitignore
+venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+screenshots/
+selftest_out/
+models/
+logs/
+benchmark_report.json
+camera_profile.json
+diagnose.py
+tests/
+README.md

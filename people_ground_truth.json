@@ -1,0 +1,14 @@
+{
+  "source": "people_video.mp4",
+  "note": "Manually counted by inspecting frames 0/100/200/300/400/500/600/700 of people_video.mp4 (Intel face-demographics-walking). Counts are approximate hand labels for this sample; replace with your own counts for your video.",
+  "tolerance": 1,
+  "classes": {
+    "person": {"in_frame_peak": 2, "total_unique": 5}
+  },
+  "intervals": [
+    {"start": 0,   "end": 200, "person_peak": 1, "person_total": 1},
+    {"start": 200, "end": 400, "person_peak": 2, "person_total": 2},
+    {"start": 400, "end": 600, "person_peak": 2, "person_total": 2},
+    {"start": 600, "end": 732, "person_peak": 0, "person_total": 0}
+  ]
+}

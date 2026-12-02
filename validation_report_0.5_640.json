@@ -1,0 +1,69 @@
+{
+  "intervals": [
+    {
+      "interval": "0-200",
+      "pred_peak": 1,
+      "true_peak": 1,
+      "pred_total": 1,
+      "true_total": 1,
+      "error_pct": 0.0
+    },
+    {
+      "interval": "200-400",
+      "pred_peak": 2,
+      "true_peak": 2,
+      "pred_total": 2,
+      "true_total": 2,
+      "error_pct": 0.0
+    },
+    {
+      "interval": "400-600",
+      "pred_peak": 3,
+      "true_peak": 2,
+      "pred_total": 3,
+      "true_total": 2,
+      "error_pct": 50.0
+    },
+    {
+      "interval": "600-732",
+      "pred_peak": 3,
+      "true_peak": 0,
+      "pred_total": 1,
+      "true_total": 0,
+      "error_pct": 100.0
+    }
+  ],
+  "source": "people_video.mp4",
+  "ground_truth": "people_ground_truth.json",
+  "predicted": {
+    "in_frame": {},
+    "total_unique": {
+      "person": 7
+    },
+    "peak_in_frame": {
+      "person": 3
+    },
+    "person_now": 0,
+    "person_total": 7,
+    "line_in": 0,
+    "line_out": 0,
+    "zone_in": 0,
+    "zone_out": 0,
+    "active_tracks": 0
+  },
+  "checks": [
+    {
+      "metric": "person.in_frame_peak",
+      "predicted": 3,
+      "expected": 2,
+      "pass": true
+    },
+    {
+      "metric": "person.total_unique",
+      "predicted": 7,
+      "expected": 5,
+      "pass": false
+    }
+  ],
+  "all_passed": false
+}

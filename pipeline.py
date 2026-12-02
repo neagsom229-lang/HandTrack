@@ -7,6 +7,7 @@ blocks on inference. Frame buffers are recycled through a small pool.
 from __future__ import annotations
 
 import logging
+import platform
 import queue
 import threading
 import time
@@ -24,12 +25,47 @@ from config import AppConfig
 from counting import ByteTracker, CountingEngine, CountSnapshot, TrackedObject
 from detector import Detection, Detector, DetectorError
 from gestures import GestureResult, HandProcessor
-from hud import HudStats, MouseLineEditor, draw_counting_hud, draw_detections, draw_portal_overlay
+from hud import (
+    HudStats, MouseLineEditor, draw_detections, draw_hint_bar,
+    draw_portal_overlay, draw_stats_card, draw_status_pill, overlay_scale,
+)
 from filters import FILTER_NAMES, GalaxyBackground
+from render import (
+    VideoRegion, fit_letterbox, map_frame_to_window, map_window_to_frame,
+)
+from ui import ControlPanel
 
 LOGGER = logging.getLogger(__name__)
-WINDOW_NAME = "RETROLENS Pake Python"
+WINDOW_NAME = "Retrolens"
 MODES = ("counting", "portal", "both")
+HINT_TEXT = "Tab menu   H hints   Q quit   M mode   R reset   +/- conf   [/] IoU   L line   Z zone   S save   W fullscreen"
+
+
+def overlay_scale_like(frame_height: int) -> float:
+    """Overlay scale for a known frame height (mirrors hud.overlay_scale)."""
+    return float(max(0.6, min(1.5, max(1, frame_height) / 720.0)))
+
+
+def _screen_work_area() -> tuple[int, int] | None:
+    """Usable desktop size (taskbar excluded) on Windows, else ``None``."""
+    if platform.system() != "Windows":
+        return None
+    try:
+        import ctypes
+
+        class Rect(ctypes.Structure):
+            _fields_ = [
+                ("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long),
+            ]
+
+        rect = Rect()
+        # SPI_GETWORKAREA = 0x0030
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return max(1, rect.right - rect.left), max(1, rect.bottom - rect.top)
+    except Exception:  # pragma: no cover - platform dependent
+        pass
+    return None
 
 
 @dataclass
@@ -87,6 +123,7 @@ class Pipeline:
         self.stop_event = threading.Event()
         self.input_exhausted = threading.Event()  # video EOF, not a user quit
         self.infer_done = threading.Event()
+        self.render_done = threading.Event()
         self.done_event = threading.Event()
         self._state_lock = threading.Lock()
         self._stats_lock = threading.Lock()
@@ -104,6 +141,7 @@ class Pipeline:
         self.counter = CountingEngine(cfg.counting)
         self.galaxy = GalaxyBackground()
         self.editor = MouseLineEditor(cfg.counting.line, cfg.counting.zone)
+        self.panel = ControlPanel()
         self.stats = HudStats(
             mode=self.mode,
             filter_name=FILTER_NAMES[0],
@@ -115,9 +153,13 @@ class Pipeline:
 
         # Live cameras keep only the newest frame; video files queue more so
         # validation counts every frame instead of dropping most of them.
-        queue_size = 64 if cfg.camera.is_file else 1
+        if cfg.camera.is_file:
+            queue_size = cfg.frames if cfg.frames > 0 else 0  # 0 = unbounded for full-video validation
+        else:
+            queue_size = 1
         self.frame_q: queue.Queue[FramePacket | None] = queue.Queue(maxsize=queue_size)
         self.display_q: queue.Queue[StageResult | None] = queue.Queue(maxsize=queue_size)
+        self.gui_q: queue.Queue[StageResult | None] = queue.Queue(maxsize=1)
         self.pool = BufferPool()
         self._render_times: deque[float] = deque(maxlen=60)
         self.record_samples = False
@@ -137,6 +179,20 @@ class Pipeline:
         self._last_display_ts: float | None = None
         self._started = False
         self._shutdown_done = False
+        self.ui_scale = 1.0
+        self._fullscreen = cfg.fullscreen
+        self.show_hints = cfg.show_hints
+        self.paused = False
+        self._last_region: VideoRegion | None = None
+        self._canvas_size: tuple[int, int] = (0, 0)
+        self._inference_stride = max(1, cfg.detector.frame_skip)
+        self._last_detections: list[Detection] = []
+        self._latency_ema = 0.0
+        self._governor_since = time.monotonic()
+        self.quality_level = "high"
+        self.preview_frames: list[np.ndarray] = []
+        self.record_snapshots = False
+        self.snapshots: list[CountSnapshot] = []
 
     # -- properties ------------------------------------------------------
     @property
@@ -158,6 +214,13 @@ class Pipeline:
             return self
         self.camera.open()
         self.stats.resolution = f"{self.camera.width}x{self.camera.height}"
+        self.stats.camera_max = (
+            not self.camera.cfg.is_file
+            and (self.camera.width < self.camera.cfg.width
+                 or self.camera.height < self.camera.cfg.height)
+        )
+        # Overlay scale is derived from frame height by hud.overlay_scale().
+        self.ui_scale = overlay_scale_like(self.camera.height)
         if self.detector is not None:
             try:
                 self.detector.load()
@@ -172,10 +235,8 @@ class Pipeline:
         self.counter.set_line(self.editor.line)
         self.counter.set_zone(self.editor.zone)
 
-        if self.cfg.display:
-            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-            cv2.setMouseCallback(WINDOW_NAME, self.editor.on_mouse)
-
+        # The window itself is created on the main thread in run() — Windows
+        # requires imshow/waitKey/mouse callbacks to stay on that thread.
         self._threads = [
             threading.Thread(target=self._capture_loop, name="capture", daemon=True),
             threading.Thread(target=self._infer_loop, name="inference", daemon=True),
@@ -188,19 +249,121 @@ class Pipeline:
         return self
 
     def run(self, timeout: float | None = None) -> None:
-        """Start, wait until stop / drained EOF / timeout, then shut down."""
+        """Start workers, display on the main thread, then shut down."""
         self.start()
         limit = timeout if timeout is not None else (self.cfg.duration or None)
         deadline = time.monotonic() + limit if limit else None
         try:
-            while not (self.done_event.is_set() or self.stop_event.is_set()):
-                if deadline is not None and time.monotonic() >= deadline:
-                    break
-                time.sleep(0.05)
+            if self.cfg.display:
+                # Windows requires the GUI calls on the main thread.
+                cv2.namedWindow(
+                    WINDOW_NAME,
+                    cv2.WINDOW_NORMAL | getattr(cv2, "WINDOW_KEEPRATIO", 0),
+                )
+                self._setup_window_size()
+                cv2.setMouseCallback(WINDOW_NAME, self._on_mouse)
+                self._display_loop(deadline)
+            else:
+                while not (self.done_event.is_set() or self.stop_event.is_set()):
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
+                    if (
+                        self.input_exhausted.is_set()
+                        and self.render_done.is_set()
+                        and self.display_q.empty()
+                    ):
+                        break
+                    time.sleep(0.05)
         except KeyboardInterrupt:
             LOGGER.info("Interrupted by user")
         finally:
             self.shutdown()
+
+    def _setup_window_size(self) -> None:
+        """Auto-fit the window to the desktop (or use an explicit WxH)."""
+        if self._fullscreen:
+            try:
+                cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+            except cv2.error as exc:
+                LOGGER.warning("Could not enter fullscreen: %s", exc)
+            return
+        frame_w, frame_h = max(1, self.camera.width), max(1, self.camera.height)
+        if self.cfg.window_size:
+            width, height = self.cfg.window_size
+        else:
+            screen = _screen_work_area()
+            if screen:
+                screen_w, screen_h = screen
+                factor = min(
+                    screen_w * self.cfg.window_scale / frame_w,
+                    screen_h * self.cfg.window_scale / frame_h,
+                )
+            else:
+                factor = self.cfg.window_scale
+            width, height = int(frame_w * factor), int(frame_h * factor)
+        width, height = max(320, width), max(240, height)
+        try:
+            cv2.resizeWindow(WINDOW_NAME, width, height)
+        except cv2.error as exc:  # some GUI backends ignore resizing
+            LOGGER.warning("Could not resize window: %s", exc)
+        LOGGER.info("Display window: %dx%d (frame %dx%d, ui scale %.2f)",
+                    width, height, frame_w, frame_h, self.ui_scale)
+
+    def _display_loop(self, deadline: float | None) -> None:
+        """Main-thread GUI loop: show the newest drawn frame and read keys."""
+        try:
+            while True:
+                if self.stop_event.is_set():
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                if (
+                    self.input_exhausted.is_set()
+                    and self.render_done.is_set()
+                    and self.gui_q.empty()
+                ):
+                    break
+                try:
+                    result = self.gui_q.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if result is None:
+                    continue
+                frame = result.packet.frame
+                try:
+                    # Ask the window for its *client* size; invalid values
+                    # (minimised / just-created / fullscreen transition) fall
+                    # back to the frame size. fit_letterbox owns all scaling.
+                    try:
+                        rect = cv2.getWindowImageRect(WINDOW_NAME)
+                        canvas_w, canvas_h = int(rect[2]), int(rect[3])
+                    except cv2.error:
+                        canvas_w, canvas_h = 0, 0
+                    if canvas_w < 8 or canvas_h < 8:
+                        canvas_w, canvas_h = frame.shape[1], frame.shape[0]
+                    self._canvas_size = (canvas_w, canvas_h)
+                    view = fit_letterbox(frame, canvas_w, canvas_h)
+                    self._last_region = view.region
+                    LOGGER.debug(
+                        "display: frame=%s window_rect=%s canvas=%s region=%s",
+                        frame.shape, tuple(rect) if 'rect' in locals() else None,
+                        view.canvas.shape, view.region,
+                    )
+                    cv2.imshow(WINDOW_NAME, view.canvas)
+                    self._last_frame = frame  # valid until returned to the pool
+                    # Detect the window's X button: waitKey() alone never
+                    # reports it, so the app must quit on user close only.
+                    if cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
+                        LOGGER.info("Window closed by user")
+                        self.stop_event.set()
+                    self._handle_key(cv2.waitKey(1) & 0xFF)
+                except cv2.error as exc:
+                    LOGGER.exception("Display call failed: %s", exc)
+                    self.stop_event.set()
+                finally:
+                    self.pool.release(frame)
+        finally:
+            self.done_event.set()
 
     def shutdown(self) -> None:
         """Signal stop, join threads and release all resources (idempotent)."""
@@ -208,11 +371,22 @@ class Pipeline:
             return
         self._shutdown_done = True
         self.stop_event.set()
+        capture_thread: threading.Thread | None = None
         for thread in self._threads:
-            thread.join(timeout=15.0)
+            # Inference may be in the middle of a slow first YOLO pass; the
+            # render thread can be stuck in a GUI call on headless machines.
+            timeout = 15.0 if thread.name == "inference" else 3.0
+            thread.join(timeout=timeout)
             if thread.is_alive():
                 LOGGER.warning("Thread %s did not stop in time", thread.name)
-        self.camera.release()
+            if thread.name == "capture":
+                capture_thread = thread
+        # Releasing a capture while another thread is inside read() can
+        # deadlock some backends. Only release once capture has exited.
+        if capture_thread is None or not capture_thread.is_alive():
+            self.camera.release()
+        else:
+            LOGGER.warning("Capture still blocked; skipping explicit release (OS will reclaim it)")
         if self.hands is not None:
             self.hands.close()
         if self.detector is not None:
@@ -220,7 +394,17 @@ class Pipeline:
         if self.logger is not None:
             self.logger.close()
         if self.cfg.display:
-            cv2.destroyAllWindows()
+            # destroyAllWindows() can block forever without an interactive
+            # desktop; run it in a daemon thread so the process always exits.
+            def _destroy() -> None:
+                try:
+                    cv2.destroyAllWindows()
+                except cv2.error:
+                    pass
+
+            cleanup = threading.Thread(target=_destroy, name="gui-cleanup", daemon=True)
+            cleanup.start()
+            cleanup.join(timeout=2.0)
         LOGGER.info(
             "Pipeline stopped: %d frames, %d dropped",
             self.stats.frames, self.dropped_capture + self.dropped_display,
@@ -325,7 +509,15 @@ class Pipeline:
         result = StageResult(packet=packet)
 
         if counting and self.detector is not None:
-            detections, infer_ms = self.detector.track(packet.frame)
+            if self.paused:
+                detections, infer_ms = [], 0.0
+            elif packet.index % self._inference_stride == 0:
+                detections, infer_ms = self.detector.track(packet.frame)
+                self._last_detections = detections
+            else:
+                # ByteTrack IDs are carried by our tracker between detector
+                # runs; reusing the last boxes keeps counts live every frame.
+                detections, infer_ms = self._last_detections, 0.0
             objects = self.tracker.update(detections, packet.frame.shape, packet.index)
             now_iso = datetime.now().astimezone().isoformat(timespec="milliseconds")
             result.detections = detections
@@ -334,6 +526,7 @@ class Pipeline:
             result.snapshot = self.counter.update(
                 objects, packet.index, now_iso, time.monotonic()
             )
+            self._govern_quality(infer_ms)
 
         if portal and self.hands is not None and self.hands.available:
             started = time.perf_counter()
@@ -346,8 +539,28 @@ class Pipeline:
                 self.stats.filter_name = self.filter_name
         return result
 
+    def _govern_quality(self, infer_ms: float) -> None:
+        """Step the detector stride up/down to stay inside the frame budget."""
+        if infer_ms > 0:
+            self._latency_ema = (
+                infer_ms if self._latency_ema <= 0 else self._latency_ema * 0.9 + infer_ms * 0.1
+            )
+        now = time.monotonic()
+        if now - self._governor_since < 2.0:
+            return
+        self._governor_since = now
+        if self._latency_ema > 33.0 and self._inference_stride < 5:
+            self._inference_stride += 1
+            LOGGER.info("Quality governor: stride -> %d (%.1f ms)",
+                        self._inference_stride, self._latency_ema)
+        elif self._latency_ema < 18.0 and self._inference_stride > 1:
+            self._inference_stride -= 1
+            LOGGER.info("Quality governor: stride -> %d (%.1f ms)",
+                        self._inference_stride, self._latency_ema)
+        self.quality_level = f"1/{self._inference_stride} @ {self.cfg.detector.imgsz}"
+
     def _render_loop(self) -> None:
-        """Draw, display and handle keys; never waits for inference."""
+        """Draw overlays and hand frames to the main-thread GUI loop."""
         try:
             while True:
                 if self.stop_event.is_set():
@@ -368,41 +581,54 @@ class Pipeline:
                 started = time.perf_counter()
                 try:
                     self._render_frame(result, frame)
+                    if self.cfg.display:
+                        self._put_latest(
+                            self.gui_q, result,
+                            lambda old: (self.pool.release(old.packet.frame),
+                                         self._inc_dropped("display")),
+                        )
+                    else:
+                        self.pool.release(frame)
                 except Exception:
                     LOGGER.exception("Render failed on frame %d", result.packet.index)
+                    self.pool.release(frame)
                 finally:
                     render_ms = (time.perf_counter() - started) * 1000.0
                     self._update_stats(result, render_ms)
-                    self.pool.release(frame)
         except Exception:
             LOGGER.exception("Render thread crashed")
             self.stop_event.set()
         finally:
-            self.done_event.set()
+            self.render_done.set()
 
     def _render_frame(self, result: StageResult, frame: np.ndarray) -> None:
-        """Draw overlays and process one keyboard event."""
+        """Draw overlays only; imshow/waitKey live on the main thread."""
         mode, counting, portal, filter_name = self._state()
 
         if self.editor.consume_changed():
             self.counter.set_line(self.editor.line)
             self.counter.set_zone(self.editor.zone)
 
-        if not self.cfg.display:
+        if not self.cfg.display and not self.cfg.selftest:
             return
 
+        self.stats.quality = self.quality_level
         if counting:
-            draw_detections(frame, result.detections)
-            draw_counting_hud(frame, result.snapshot, self.stats)
+            draw_detections(frame, result.detections, scale=self.ui_scale)
+            draw_stats_card(frame, result.snapshot, self.stats, scale=self.ui_scale)
         if portal and self.hands is not None:
             draw_portal_overlay(
                 frame, result.gesture.portal, filter_name,
                 result.gesture.mask_person, self.galaxy.get(frame.shape[1], frame.shape[0]),
+                scale=self.ui_scale,
             )
-        self.editor.draw(frame)
-        cv2.imshow(WINDOW_NAME, frame)
-        self._last_frame = frame  # valid until this buffer is returned to the pool
-        self._handle_key(cv2.waitKey(1) & 0xFF)
+        self.editor.draw(frame, scale=self.ui_scale)
+        draw_status_pill(frame, self.stats, scale=self.ui_scale)
+        if self.show_hints:
+            draw_hint_bar(frame, HINT_TEXT, scale=self.ui_scale)
+        self.panel.draw(frame, self.stats, mode, filter_name, scale=self.ui_scale)
+        if self.cfg.selftest and len(self.preview_frames) < 5:
+            self.preview_frames.append(frame.copy())
 
     def _update_stats(self, result: StageResult, render_ms: float) -> None:
         """Refresh FPS/latency counters and optional benchmark samples."""
@@ -432,7 +658,11 @@ class Pipeline:
             self.stats.frames += 1
             self.stats.mode = self.mode
             self.stats.filter_name = self.filter_name
+            if self.cfg.frames > 0 and self.stats.frames >= self.cfg.frames:
+                self.stop_event.set()
 
+        if self.record_snapshots:
+            self.snapshots.append(result.snapshot)
         if self.record_samples:
             self.samples["infer"].append(result.infer_ms)
             self.samples["portal"].append(result.portal_ms)
@@ -443,12 +673,111 @@ class Pipeline:
                 self.samples["capture"].append(capture_delta)
 
     # -- input -----------------------------------------------------------
+    @staticmethod
+    def _map_point(
+        x: int, y: int, display_w: int, display_h: int, frame_w: int, frame_h: int
+    ) -> tuple[int, int]:
+        """Convert resized-window/touch coordinates to frame coordinates."""
+        frame_w, frame_h = max(1, frame_w), max(1, frame_h)
+        display_w, display_h = max(1, display_w), max(1, display_h)
+        return (
+            int(min(frame_w - 1, max(0, x * frame_w / display_w))),
+            int(min(frame_h - 1, max(0, y * frame_h / display_h))),
+        )
+
+    @staticmethod
+    def _map_to_window(
+        x: int, y: int, region: VideoRegion, frame_w: int, frame_h: int
+    ) -> tuple[int, int]:
+        """Inverse mapping used by round-trip tests."""
+        return map_frame_to_window(x, y, region, frame_w, frame_h)
+
+    def _on_mouse(self, event: int, x: int, y: int, flags: int, param: object) -> None:
+        """Map window/touch coordinates to frame coordinates, then dispatch."""
+        frame_w, frame_h = max(1, self.camera.width), max(1, self.camera.height)
+        canvas_w, canvas_h = self._canvas_size
+        if canvas_w <= 0 or canvas_h <= 0:
+            canvas_w, canvas_h = frame_w, frame_h
+        if self._last_region is not None:
+            fx, fy = map_window_to_frame(x, y, self._last_region, frame_w, frame_h)
+        else:
+            fx, fy = self._map_point(x, y, canvas_w, canvas_h, frame_w, frame_h)
+
+        from types import SimpleNamespace
+
+        shape_view = SimpleNamespace(shape=(frame_h, frame_w, 3))
+        action = self.panel.on_mouse(event, fx, fy, shape_view, self.ui_scale)
+        if action is not None:
+            self._handle_action(action)
+        else:
+            self.editor.on_mouse(event, fx, fy, flags, param)
+
+    def _toggle_fullscreen(self) -> None:
+        """Toggle fullscreen from the main thread."""
+        self._fullscreen = not self._fullscreen
+        try:
+            cv2.setWindowProperty(
+                WINDOW_NAME, cv2.WND_PROP_FULLSCREEN,
+                cv2.WINDOW_FULLSCREEN if self._fullscreen else cv2.WINDOW_NORMAL,
+            )
+        except cv2.error as exc:
+            LOGGER.warning("Could not toggle fullscreen: %s", exc)
+        LOGGER.info("Fullscreen: %s", "ON" if self._fullscreen else "OFF")
+
+    def _handle_action(self, action: str) -> None:
+        """Dispatch a click from the side menu (main thread)."""
+        if action == "quit":
+            LOGGER.info("Quit requested from menu")
+            self.stop_event.set()
+        elif action.startswith("mode_"):
+            with self._state_lock:
+                self.mode = action.removeprefix("mode_")
+                self.counting_enabled = self.mode in {"counting", "both"}
+                self.portal_enabled = self.mode in {"portal", "both"}
+            LOGGER.info("Mode: %s", self.mode)
+        elif action == "conf_down" or action == "conf_up":
+            delta = -0.05 if action.endswith("down") else 0.05
+            value = self.detector.set_conf(self.cfg.detector.conf + delta) if self.detector else 0.0
+            self.stats.conf = value
+            LOGGER.info("Confidence: %.2f", value)
+        elif action == "iou_down" or action == "iou_up":
+            delta = -0.05 if action.endswith("down") else 0.05
+            value = self.detector.set_iou(self.cfg.detector.iou + delta) if self.detector else 0.0
+            self.stats.iou = value
+            LOGGER.info("IoU: %.2f", value)
+        elif action == "draw_line":
+            self.editor.arm("line")
+        elif action == "draw_zone":
+            self.editor.arm("zone")
+        elif action == "reset_counts":
+            self.counter.reset()
+            self.tracker.reset()
+        elif action == "pause":
+            self.paused = not self.paused
+            LOGGER.info("Detection %s", "PAUSED" if self.paused else "RESUMED")
+        elif action == "filter_next":
+            with self._state_lock:
+                self.filter_index = (self.filter_index + 1) % len(FILTER_NAMES)
+            LOGGER.info("Filter: %s", self.filter_name)
+        elif action == "screenshot":
+            self._save_screenshot()
+        elif action == "fullscreen":
+            self._toggle_fullscreen()
+        elif action == "menu":
+            self.panel.toggle()
+
     def _handle_key(self, key: int) -> None:
-        """Keyboard: q quit, m mode, c counting, r reset, +/- conf, [/] IoU, s shot."""
-        if key == 255 or key == 0:
+        """Keyboard controls; all GUI effects run on the calling (main) thread."""
+        if key in (255, 0):
+            return
+        if key == 9:  # Tab
+            self.panel.toggle()
             return
         char = chr(key).lower()
-        if char == "q":
+        if char == "h":
+            self.show_hints = not self.show_hints
+            LOGGER.info("Hints %s", "ON" if self.show_hints else "OFF")
+        elif char == "q":
             LOGGER.info("Quit requested")
             self.stop_event.set()
         elif char == "m":
@@ -490,6 +819,14 @@ class Pipeline:
             self.editor.arm("zone")
         elif char == "s":
             self._save_screenshot()
+        elif char == "x":
+            self.editor.line = None
+            self.editor.zone = None
+            self.counter.set_line(None)
+            self.counter.set_zone(None)
+            LOGGER.info("Count line and zone cleared")
+        elif char == "w":
+            self._toggle_fullscreen()
 
     def _save_screenshot(self) -> None:
         """Write the current frame to the screenshot directory."""

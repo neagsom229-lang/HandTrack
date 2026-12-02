@@ -1,0 +1,10 @@
+# Automatic Let's Encrypt HTTPS for a domain you own.
+# Set DOMAIN=count.example.com in .env next to docker-compose.https.yml.
+{$DOMAIN} {
+    encode zstd gzip
+    reverse_proxy retrolens:8000
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+    }
+}

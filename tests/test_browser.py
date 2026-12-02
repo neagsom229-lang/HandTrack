@@ -1,0 +1,139 @@
+"""Playwright test: real page, fake camera, live server responses and reconnect."""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+import uvicorn
+from playwright.sync_api import sync_playwright
+
+os.environ.setdefault("AUTH_PASSWORD", "test-password-12345")
+
+import server.app as server_app  # noqa: E402
+from detector import Detection  # noqa: E402
+
+PORT = 8123
+PASSWORD = os.getenv("AUTH_PASSWORD", "test-password-12345")
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+class FakeDetector:
+    """Deterministic person detection for browser assertions."""
+
+    device = "cpu"
+    fp16 = False
+
+    def __init__(self) -> None:
+        self.cfg = SimpleNamespace(conf=0.5, iou=0.5, imgsz=320)
+
+    def track(self, frame):
+        h, w = frame.shape[:2]
+        return [Detection((w * 0.2, h * 0.2, w * 0.4, h * 0.6), 0.9, 0, "person", 7)], 3.0
+
+    def set_conf(self, value: float) -> float:
+        self.cfg.conf = float(value)
+        return self.cfg.conf
+
+    def close(self) -> None:
+        pass
+
+
+def start_server():
+    """Start uvicorn in a thread with the fake detector injected."""
+    # Playwright's wait_for_function needs eval; allow it only in this test.
+    server_app.SECURITY_HEADERS["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self'; "
+        "img-src 'self' data: blob:; media-src 'self' blob:; "
+        "connect-src 'self' ws://* wss://*; object-src 'none'; "
+        "base-uri 'self'; frame-ancestors 'none'"
+    )
+    server_app.app.state.detector = FakeDetector()
+    server_app.app.state.owned_detector = False
+    config = uvicorn.Config(server_app.app, host="127.0.0.1", port=PORT, log_level="warning")
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    import httpx
+
+    while time.monotonic() < deadline:
+        try:
+            if httpx.get(f"{BASE}/health", timeout=1).status_code == 200:
+                return server, thread
+        except Exception:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError("test server did not start")
+
+
+def stop_server(server, thread) -> None:
+    """Stop the test server thread."""
+    server.should_exit = True
+    thread.join(timeout=8)
+
+
+@pytest.mark.browser
+def test_browser_camera_overlay_and_reconnect():
+    """Open the page, count 20 frames, check canvas/stats, restart server."""
+    import httpx
+
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=[
+                    "--use-fake-device-for-media-stream",
+                    "--use-fake-ui-for-media-stream",
+                    "--no-sandbox",
+                ]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function(
+                "document.getElementById('login').classList.contains('hidden')", timeout=10000
+            )
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 20", timeout=30000)
+
+            painted = page.evaluate("window.__retrolens.painted")
+            pixel_count = page.evaluate("""() => {
+                const c = document.getElementById('overlay');
+                const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                let n = 0;
+                for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+                return n;
+            }""")
+            person = int(page.evaluate("document.getElementById('person').textContent"))
+            status = page.evaluate("document.getElementById('status').textContent")
+            before = int(page.evaluate("window.__retrolens.responses"))
+
+            assert painted is True
+            assert pixel_count > 100
+            assert person >= 1
+            assert status == "connected"
+            assert httpx.get(f"{BASE}/metrics", timeout=3).json()["active_sessions"] >= 1
+
+            # --- reconnect after the server restarts ---
+            stop_server(server, thread)
+            page.wait_for_function(
+                "document.getElementById('status').textContent !== 'connected'", timeout=15000
+            )
+            server, thread = start_server()
+            page.wait_for_function(
+                "document.getElementById('status').textContent === 'connected'", timeout=30000
+            )
+            after_reconnect = int(page.evaluate("window.__retrolens.responses"))
+            page.wait_for_function(
+                f"window.__retrolens.responses >= {after_reconnect + 10}", timeout=30000
+            )
+            assert page.evaluate("document.getElementById('status').textContent") == "connected"
+            browser.close()
+    finally:
+        stop_server(server, thread)
