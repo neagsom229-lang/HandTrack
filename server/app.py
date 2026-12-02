@@ -320,6 +320,12 @@ async def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
 
 
+@app.head("/")
+async def index_head() -> FileResponse:
+    """Health-check friendly HEAD for platform probes."""
+    return FileResponse(WEB_DIR / "index.html")
+
+
 @app.post("/auth/token")
 async def auth_token(request: Request) -> JSONResponse:
     """Exchange the server password for a short-lived signed token.

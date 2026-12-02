@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: retrolens
+    runtime: docker
+    dockerfilePath: ./Dockerfile.cpu
+    healthCheckPath: /health
+    plan: starter
+    envVars:
+      - key: DEVICE
+        value: cpu
+      - key: MODEL_WEIGHTS
+        value: yolo11n.pt
+      - key: IMGSZ
+        value: "480"
+      - key: MAX_SESSIONS
+        value: "2"
+      - key: RATE_LIMIT_PER_MIN
+        value: "300"
+      - key: AUTH_PASSWORD
+        sync: false
+      - key: TOKEN_SECRET
+        sync: false
+      - key: API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

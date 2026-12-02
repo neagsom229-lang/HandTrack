@@ -17,8 +17,10 @@ RUN apt-get update \
 
 COPY requirements-server.txt ./
 RUN pip install -r requirements-server.txt \
- && pip install torch==2.15.0 torchvision==0.29.2 \
- && python -c "import torch, torchvision; assert torch.__version__.startswith('2.15.0'), torch.__version__; assert torchvision.__version__.startswith('0.29.2'), torchvision.__version__"
+ && pip uninstall -y opencv-python || true \
+ && pip install --no-deps opencv-python-headless==4.14.0.94 \
+ && pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 torchvision==0.29.2 \
+ && python -c "import torch, torchvision, cv2; assert torch.__version__.startswith('2.15.0'), torch.__version__; assert torchvision.__version__.startswith('0.29.2'), torchvision.__version__; print(cv2.__version__)"
 
 COPY . .
 RUN python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
