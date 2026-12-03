@@ -261,7 +261,21 @@
         audio: false,
       });
       video.srcObject = stream;
-      await video.play();
+      console.log('[retrolens] stream attached', {
+        readyState: video.readyState, videoWidth: video.videoWidth, videoHeight: video.videoHeight,
+      });
+      video.onloadedmetadata = () => console.log('[retrolens] loadedmetadata', {
+        readyState: video.readyState, videoWidth: video.videoWidth, videoHeight: video.videoHeight,
+      });
+      try {
+        await video.play();
+      } catch (playErr) {
+        console.error('[retrolens] video.play() rejected', playErr);
+        throw playErr;
+      }
+      console.log('[retrolens] playing', {
+        readyState: video.readyState, videoWidth: video.videoWidth, videoHeight: video.videoHeight,
+      });
       fit();
       running = true;
       ui.start.disabled = true;
@@ -270,6 +284,7 @@
       clearInterval(captureTimer);
       captureTimer = setInterval(capture, Math.round(1000 / TARGET_FPS));
     } catch (err) {
+      console.error('[retrolens] start failed', err);
       ui.status.textContent = `camera error: ${err.name}`;
     }
   });
@@ -292,7 +307,10 @@
     try {
       const response = await fetch('/auth/token', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true',
+        },
         body: JSON.stringify({ password: ui.password.value }),
       });
       if (!response.ok) throw new Error('invalid password');

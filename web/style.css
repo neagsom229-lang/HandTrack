@@ -1,7 +1,8 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, sans-serif; color: #eef2f7; }
-#video, #overlay { position: absolute; background: #000; }
-#overlay { touch-action: none; cursor: crosshair; }
+#video, #overlay { position: absolute; }
+#video { background: #000; z-index: 0; }
+#overlay { background: transparent; z-index: 1; touch-action: none; cursor: crosshair; }
 .login {
   position:absolute; z-index:5; top:50%; left:50%; transform:translate(-50%,-50%);
   display:flex; gap:8px; padding:14px; border-radius:14px;
