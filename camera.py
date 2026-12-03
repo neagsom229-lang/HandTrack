@@ -249,8 +249,9 @@ class Camera:
     def _open_legacy(self) -> bool:
         """Fast known-good path: DSHOW/MSMF, MJPG/YUY2 at 720p or default."""
         options = [
-            (getattr(cv2, "CAP_DSHOW", None), "YUY2", 1280, 720),
             (getattr(cv2, "CAP_DSHOW", None), "MJPG", 1280, 720),
+            (getattr(cv2, "CAP_DSHOW", None), "YUY2", 1280, 720),
+            (getattr(cv2, "CAP_MSMF", None), "MJPG", 1280, 720),
             (getattr(cv2, "CAP_MSMF", None), "YUY2", 1280, 720),
             (None, "MJPG", 1280, 720),
         ]
