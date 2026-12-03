@@ -280,7 +280,7 @@ def test_browser_phase3_pause_line_zone():
             page.mouse.up()
             page.wait_for_function("window.__retrolens.setLineSends >= 1", timeout=10000)
             sends = page.evaluate("window.__retrolens.setLineSends")
-            assert sends <= 12, f"too many set_line sends: {sends}"  # throttled ~8/s + final
+            assert sends <= 12, f"too many set_line sends: {sends}"  # throttled ~4/s + final
 
             # Zone draw
             page.keyboard.press("z")  # draw zone mode
@@ -290,6 +290,56 @@ def test_browser_phase3_pause_line_zone():
             # close by clicking near first point
             page.mouse.click(box["x"] + box["width"]*0.3, box["y"] + box["height"]*0.3)
             page.wait_for_function("window.__retrolens.painted === true", timeout=5000)
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_line_drag_15s_ends_at_released_position():
+    """15s of dragging sends throttled updates; final release position is applied."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            page.keyboard.press("l")
+            box = page.locator("#overlay").bounding_box()
+            assert box
+            page.mouse.move(box["x"] + box["width"]*0.1, box["y"] + box["height"]*0.1)
+            page.mouse.down()
+            end_x, end_y = 0.1, 0.1
+            t0 = time.time()
+            i = 0
+            while time.time() - t0 < 15:
+                end_x = 0.1 + (i % 70) * 0.01
+                end_y = 0.1 + ((i // 70) % 7) * 0.01
+                page.mouse.move(box["x"] + box["width"]*end_x, box["y"] + box["height"]*end_y)
+                i += 1
+                time.sleep(0.05)
+            # final move to exact release point
+            page.mouse.move(box["x"] + box["width"]*end_x, box["y"] + box["height"]*end_y)
+            page.mouse.up()
+            # wait for final confirmed line norm
+            page.wait_for_function(
+                """([ex,ey]) => {
+                    const ln = window.__retrolens && window.__retrolens.confirmedLineNorm;
+                    if (!ln || ln.length !== 4) return false;
+                    return Math.abs(ln[2]-ex) < 0.03 && Math.abs(ln[3]-ey) < 0.03;
+                }""",
+                arg=[end_x, end_y],
+                timeout=15000,
+            )
+            sends = page.evaluate("window.__retrolens.setLineSends")
+            assert sends >= 5
             browser.close()
     finally:
         stop_server(server, thread)

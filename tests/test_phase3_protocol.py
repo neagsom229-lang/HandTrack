@@ -243,3 +243,37 @@ def test_line_zone_change_does_not_reset_counts(service):
         ws.send_text('{"cmd":"reset"}'); ws.receive_json()
         ws.send_bytes(jpeg()); r3 = ws.receive_json()
         assert r3["counts"]["total_unique"] == {}
+
+
+def test_long_pause_new_person_gets_unused_id_and_unique_increments(service):
+    client, _ = service
+    old_ttl = server_app.PAUSE_TRACK_TTL_S
+    server_app.PAUSE_TRACK_TTL_S = 0.05
+    try:
+        with connect(client) as ws:
+            ws.send_bytes(jpeg()); ws.receive_json()
+            for _ in range(5):
+                ws.send_bytes(jpeg()); r = ws.receive_json()
+            sid = list(server_app.app.state.sessions.values())[0]
+            with sid.lock:
+                old_ids = set(sid.tracker._objects.keys()) | set(sid.counter.confirmed_ids)
+                old_total = dict(sid.counter.snapshot.total_unique)
+                next_before = sid.tracker._next_id
+            ws.send_text('{"cmd":"set","settings":{"paused":true}}'); ws.receive_json()
+            time.sleep(0.1)
+            ws.send_text('{"cmd":"set","settings":{"paused":false}}'); ws.receive_json()
+            with sid.lock:
+                assert sid.tracker._objects == {}
+                assert sid.tracker._next_id >= next_before  # monotonic, never reset
+            # new frames after long pause - same person reappears, gets new unused ID
+            for _ in range(5):
+                ws.send_bytes(jpeg()); r2 = ws.receive_json()
+            with sid.lock:
+                new_ids = set(sid.tracker._objects.keys())
+                assert new_ids
+                assert new_ids.isdisjoint(old_ids)
+                new_total = dict(sid.counter.snapshot.total_unique)
+            # total_unique for person increases by exactly 1 (new track ID counted again)
+            assert new_total.get("person", 0) == old_total.get("person", 0) + 1
+    finally:
+        server_app.PAUSE_TRACK_TTL_S = old_ttl

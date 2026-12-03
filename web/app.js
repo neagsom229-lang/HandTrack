@@ -38,7 +38,7 @@
   const SEND_WIDTH = 640;
   let token = null;
 
-  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0 };
+  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0, confirmedLineNorm: null, confirmedZoneNorm: null };
 
   let ws = null;
   let running = false;
@@ -124,6 +124,8 @@
     } else if (confirmed.zone_norm === null) {
       zone = [];
     }
+    window.__retrolens.confirmedLineNorm = confirmed.line_norm;
+    window.__retrolens.confirmedZoneNorm = confirmed.zone_norm;
     if (running) setStateLabel(confirmed.paused ? 'PAUSED' : 'COUNTING');
   }
 
@@ -188,13 +190,21 @@
           ? JSON.parse(event.data)
           : JSON.parse(new TextDecoder().decode(event.data));
       } catch (_) { return; }
-      if (msg.error) { ui.status.textContent = `error: ${msg.error}`; return; }
+      if (msg.error) {
+        ui.status.textContent = `error: ${msg.error}`;
+        if (msg.error === 'control_rate_limited' && pendingFinalLine) {
+          const retry = [...pendingFinalLine];
+          setTimeout(() => { if (ws && ws.readyState === WebSocket.OPEN) { window.__retrolens.setLineSends += 1; sendControl({ cmd: 'set_line', line: retry }); } }, 300);
+        }
+        return;
+      }
       if (ui.status.textContent !== 'connected') {
         ui.status.textContent = 'connected';
         ui.dot.classList.add('on');
       }
 
       if (msg.settings) applyConfirmedSettings(msg.settings);
+      if (msg.ack === 'set_line') { pendingFinalLine = null; }
       if (msg.type === 'state' || (msg.ack && !('boxes' in msg))) {
         return;
       }
@@ -360,26 +370,31 @@
     ];
   }
 
+  let pendingFinalLine = null;
   function sendLineThrottled(final) {
     const now = performance.now();
-    const doSend = () => { window.__retrolens.setLineSends += 1; sendControl({ cmd: 'set_line', line: [...line] }); };
+    const doSend = (isFinal) => {
+      window.__retrolens.setLineSends += 1;
+      if (isFinal) pendingFinalLine = [...line];
+      sendControl({ cmd: 'set_line', line: [...line] });
+    };
     if (final) {
       clearTimeout(lineSendTimer);
       lineSendTimer = null;
       lastLineSend = now;
-      doSend();
+      doSend(true);
       return;
     }
     const elapsed = now - lastLineSend;
-    if (elapsed >= 125) { // ~8/s
+    if (elapsed >= 250) { // ~4/s to stay under control rate limit
       lastLineSend = now;
-      doSend();
+      doSend(false);
     } else if (!lineSendTimer) {
       lineSendTimer = setTimeout(() => {
         lineSendTimer = null;
         lastLineSend = performance.now();
-        doSend();
-      }, 125 - elapsed);
+        doSend(false);
+      }, 250 - elapsed);
     }
   }
 
