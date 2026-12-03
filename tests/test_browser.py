@@ -437,3 +437,64 @@ def test_browser_final_line_ack_race_and_rate_limit_retry():
             browser.close()
     finally:
         stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_phase4_screenshot_fullscreen_quality_hotkeys():
+    """Phase 4: screenshot, fullscreen, quality HUD, M/Q/S/W/P hotkeys."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+
+            # Screenshot when stopped -> message
+            page.keyboard.press("s")
+            page.wait_for_function("document.getElementById('status').textContent.includes('screenshot unavailable')", timeout=5000)
+
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            # Quality HUD
+            page.wait_for_function("document.getElementById('quality-hud').textContent.includes('imgsz')", timeout=10000)
+            page.wait_for_function("document.getElementById('quality-hud').textContent.includes('jpeg')", timeout=10000)
+
+            # M shows unavailable message
+            page.keyboard.press("m")
+            page.wait_for_function("document.getElementById('status').textContent.includes('Portal/Both unavailable')", timeout=5000)
+
+            # Screenshot download
+            with page.expect_download(timeout=10000) as dl_info:
+                page.keyboard.press("s")
+            dl = dl_info.value
+            suggested = dl.suggested_filename
+            assert suggested.startswith("retrolens-") and suggested.endswith(".png")
+
+            # Fullscreen toggle (may fall back to pseudo in headless)
+            page.keyboard.press("w")
+            page.wait_for_timeout(500)
+            # either real fullscreen or pseudo class
+            is_fs = page.evaluate("() => Boolean(document.fullscreenElement) || document.body.classList.contains('pseudo-fullscreen')")
+            # toggle back
+            page.keyboard.press("w")
+            page.wait_for_timeout(500)
+
+            # Q disconnect with confirmation
+            dialog_msg = {}
+            def on_dialog(dialog):
+                dialog_msg['msg'] = dialog.message
+                dialog.accept()
+            page.on("dialog", on_dialog)
+            page.keyboard.press("q")
+            page.wait_for_function("!document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            assert 'Disconnect' in dialog_msg.get('msg', '')
+
+            browser.close()
+    finally:
+        stop_server(server, thread)

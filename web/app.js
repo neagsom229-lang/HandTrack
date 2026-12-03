@@ -49,6 +49,8 @@
   let captureTimer = null;
   let cameraSize = '--';
   let lastLatency = 0;
+  let lastJpegBytes = 0;
+  let lastQuality = { imgsz: 480, infer_ms: 0, queue_wait_ms: 0, jpeg_bytes: 0 };
   let messageTimes = [];
   const sentAt = new Map();
   let line = [0.15, 0.5, 0.85, 0.5];
@@ -227,14 +229,18 @@
       }
       inFlight = false;
       boxes = msg.boxes || [];
+      if (msg.quality) lastQuality = { ...lastQuality, ...msg.quality };
       updateCounts(msg.counts || {});
       draw();
       window.__retrolens.responses += 1;
       window.__retrolens.person = Number(ui.person.textContent) || 0;
       messageTimes.push(performance.now());
       while (messageTimes.length && performance.now() - messageTimes[0] > 2000) messageTimes.shift();
-      ui.fps.textContent = `${messageTimes.length / 2} fps`;
+      const fpsNow = messageTimes.length / 2;
+      ui.fps.textContent = `${fpsNow} fps`;
       ui.latency.textContent = `${lastLatency} ms`;
+      const jb = lastQuality.jpeg_bytes || lastJpegBytes || 0;
+      ui.qualityHud.textContent = `WEB: imgsz ${lastQuality.imgsz||confirmed.imgsz||480} (server) ? infer ${(lastQuality.infer_ms||0).toFixed(1)}ms / rtt ${lastLatency}ms ? jpeg ${(jb/1024).toFixed(1)}KB ? recv ${fpsNow.toFixed(1)}fps`;
     };
     ws.onclose = (event) => {
       const reason = event.reason ? ` ${event.reason}` : '';
@@ -365,6 +371,7 @@
     sentAt.set(frameId, performance.now());
     if (sentAt.size > 40) sentAt.delete(sentAt.keys().next().value);
     inFlight = true;
+    lastJpegBytes = bytes.length;
     window.__retrolens.sent += 1;
     ws.send(bytes);
   }
@@ -563,6 +570,57 @@
     scheduleSettingsPatch({ [key]: next });
   }
 
+  function screenshotName() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `retrolens-${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`;
+  }
+
+  function saveScreenshot() {
+    if (!video.srcObject || !video.videoWidth) { ui.status.textContent = 'screenshot unavailable: camera stopped'; return; }
+    const w = video.videoWidth || overlay.width;
+    const h = video.videoHeight || overlay.height;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const cx = c.getContext('2d');
+    cx.drawImage(video, 0, 0, w, h);
+    // draw overlay at same resolution
+    cx.drawImage(overlay, 0, 0, w, h);
+    const a = document.createElement('a');
+    a.download = screenshotName();
+    a.href = c.toDataURL('image/png');
+    a.click();
+    ui.status.textContent = 'screenshot saved';
+  }
+
+  let pseudoFullscreen = false;
+  function isFullscreen() { return Boolean(document.fullscreenElement) || pseudoFullscreen; }
+  function syncFullscreenUi() {
+    const on = isFullscreen();
+    document.body.classList.toggle('pseudo-fullscreen', pseudoFullscreen);
+    if (on) ui.status.textContent = 'fullscreen on';
+    setTimeout(fit, 50);
+  }
+  async function toggleFullscreen() {
+    try {
+      if (!isFullscreen()) {
+        const el = document.documentElement;
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+        else { pseudoFullscreen = true; syncFullscreenUi(); return; }
+      } else {
+        if (pseudoFullscreen) { pseudoFullscreen = false; syncFullscreenUi(); return; }
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      }
+    } catch (e) {
+      pseudoFullscreen = !pseudoFullscreen;
+      syncFullscreenUi();
+    }
+  }
+  document.addEventListener('fullscreenchange', () => { pseudoFullscreen = false; syncFullscreenUi(); });
+  document.addEventListener('webkitfullscreenchange', () => { pseudoFullscreen = false; syncFullscreenUi(); });
+
   function handleAction(action) {
     if (action === 'reset') { sendControl({ cmd: 'reset' }); return; }
     if (action === 'conf_down') { nudgeSetting('conf', -0.05); return; }
@@ -571,13 +629,15 @@
     if (action === 'iou_up') { nudgeSetting('iou', 0.05); return; }
     if (action === 'disconnect') { stopSession({ disconnect: true }); setMenu(false); return; }
     if (action === 'mode_counting') { sendControl({ cmd: 'set', settings: { mode: 'counting' } }); return; }
-    if (action === 'mode_portal' || action === 'mode_both') { ui.status.textContent = 'portal unavailable on web'; return; }
+    if (action === 'mode_portal' || action === 'mode_both') { ui.status.textContent = 'Portal/Both unavailable on web'; return; }
     if (action === 'pause_toggle') { sendControl({ cmd: 'set', settings: { paused: !confirmed.paused } }); return; }
     if (action === 'draw_line') { drawMode = drawMode === 'line' ? 'none' : 'line'; zoneDraft = []; draw(); return; }
     if (action === 'draw_zone') { drawMode = drawMode === 'zone' ? 'none' : 'zone'; zoneDraft = []; draw(); return; }
     if (action === 'clear_line') { line = [0.15,0.5,0.85,0.5]; sendControl({ cmd: 'clear_line' }); draw(); return; }
     if (action === 'clear_zone') { zone = []; zoneDraft = []; sendControl({ cmd: 'clear_zone' }); draw(); return; }
     if (action === 'undo_zone_point') { if (zoneDraft.length) { zoneDraft.pop(); draw(); } return; }
+    if (action === 'screenshot') { saveScreenshot(); return; }
+    if (action === 'fullscreen') { toggleFullscreen(); return; }
     console.info('[retrolens] action not implemented yet', action);
   }
 
@@ -601,17 +661,20 @@
     }
     const k = (event.key || "").toLowerCase();
     if (k === 'h') { toggleHints(); return; }
-    if (k === 'm') { handleAction('mode_counting'); return; }
+    if (k === 'q') { if (confirm('Disconnect session?')) handleAction('disconnect'); return; }
+    if (k === 'm') { ui.status.textContent = 'Portal/Both unavailable on web; mode remains COUNTING'; return; }
     if (k === 'r') { handleAction('reset'); return; }
     if (k === '+' || k === '=') { handleAction('conf_up'); return; }
     if (k === '-' || k === '_') { handleAction('conf_down'); return; }
     if (k === '[' || k === '{') { handleAction('iou_down'); return; }
     if (k === ']' || k === '}') { handleAction('iou_up'); return; }
-    if (k === 'p' || k === ' ') { event.preventDefault(); handleAction('pause_toggle'); return; }
+    if (k === 'p') { event.preventDefault(); handleAction('pause_toggle'); return; }
     if (k === 'l') { handleAction('draw_line'); return; }
     if (k === 'z') { handleAction('draw_zone'); return; }
+    if (k === 's') { handleAction('screenshot'); return; }
+    if (k === 'w') { handleAction('fullscreen'); return; }
     if (k === 'escape' || event.key === 'Escape') { if (drawMode !== 'none') { drawMode='none'; zoneDraft=[]; draw(); return; } setMenu(false); return; }
-    // S W F are later phases.
+    // F filter is portal-phase; C/X local-only for now.
   });
 
   addEventListener('resize', fit);

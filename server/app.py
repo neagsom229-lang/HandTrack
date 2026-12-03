@@ -213,7 +213,7 @@ def session_settings_snapshot(session: Session) -> dict[str, Any]:
 
 def build_payload(
     session: Session, frame_id: int, frame: np.ndarray, detections: list[Detection],
-    infer_ms: float, queue_wait_ms: float,
+    infer_ms: float, queue_wait_ms: float, jpeg_bytes: int = 0,
 ) -> dict[str, Any]:
     """Build the JSON response with normalised boxes and counts."""
     height, width = frame.shape[:2]
@@ -271,6 +271,12 @@ def build_payload(
         "settings_version": int(settings.get("settings_version", 0)),
         "settings": settings,
         "paused": bool(settings.get("paused", False)),
+        "quality": {
+            "imgsz": int(settings.get("imgsz", 480)),
+            "jpeg_bytes": int(jpeg_bytes),
+            "infer_ms": round(float(infer_ms), 2),
+            "queue_wait_ms": round(float(queue_wait_ms), 2),
+        },
     }
     session.last_boxes = boxes
     session.last_counts = dict(payload["counts"])
@@ -499,6 +505,7 @@ async def inference_worker(application: FastAPI) -> None:
                     "settings_version": int(snap.get("settings_version", 0)),
                     "settings": snap,
                     "paused": True,
+                    "quality": {"imgsz": int(snap.get("imgsz", 480)), "jpeg_bytes": len(data), "infer_ms": 0.0, "queue_wait_ms": round(float(wait_ms), 2)},
                 }
                 await session.websocket.send_json(payload)
                 session.last_frame_id = frame_id
@@ -510,7 +517,7 @@ async def inference_worker(application: FastAPI) -> None:
                 ),
             )
             payload = await loop.run_in_executor(
-                decode_pool, build_payload, session, frame_id, frame, detections, latency, wait_ms
+                decode_pool, build_payload, session, frame_id, frame, detections, latency, wait_ms, len(data)
             )
             metrics.record(latency, wait_ms)
             await session.websocket.send_json(payload)
@@ -850,6 +857,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         "settings_version": int(snap.get("settings_version", 0)),
                         "settings": snap,
                         "paused": True,
+                        "quality": {"imgsz": int(snap.get("imgsz", 480)), "jpeg_bytes": len(data), "infer_ms": 0.0, "queue_wait_ms": 0.0},
                     })
                 except Exception:
                     session.closed = True
