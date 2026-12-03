@@ -41,8 +41,7 @@ def test_bytetracker_ignores_unstable_upstream_ids():
 
 def test_two_people_crossing_paths_reports_ids():
     tracker = ByteTracker(match_ratio=0.15, max_age=30)
-    ids_a, ids_b = [], []
-    # A moves left->right, B moves right->left, crossing around middle
+    seen_ids_per_frame = []
     for i in range(20):
         ax = 50 + i * 10
         bx = 250 - i * 10
@@ -52,13 +51,10 @@ def test_two_people_crossing_paths_reports_ids():
             Detection((float(bx), float(y), float(bx+40), float(y+80)), 0.9, 0, "person", None),
         ]
         objs = tracker.update(dets, (300, 300, 3), i)
-        objs_sorted = sorted(objs, key=lambda o: o.centroid[0])
-        ids_a.append(objs_sorted[0].track_id)
-        ids_b.append(objs_sorted[1].track_id)
-    # Simple centroid association can swap IDs at crossing; no extra unique IDs here.
-    assert len(set(ids_a + ids_b)) == 2
-    # Swap observed with current implementation (documented, not masked).
-    assert ids_a != [ids_a[0]] * len(ids_a) or ids_b != [ids_b[0]] * len(ids_b)
+        seen_ids_per_frame.append(sorted(o.track_id for o in objs))
+    # No ID swap/extra IDs in this simple crossing with velocity+global assignment.
+    assert all(ids == seen_ids_per_frame[0] for ids in seen_ids_per_frame)
+    assert len(set(seen_ids_per_frame[0])) == 2
 
 
 def test_person_hidden_within_max_age_keeps_id():

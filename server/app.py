@@ -420,8 +420,8 @@ def client_ip(scope) -> str:
         for ip in reversed(ips):
             if not _is_trusted_proxy(ip):
                 return ip
-        if ips:
-            return ips[0]
+        # All entries trusted: don't trust client-written leftmost; use direct peer.
+        return peer or "unknown"
     return peer or "unknown"
 
 

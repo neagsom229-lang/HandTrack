@@ -181,6 +181,11 @@ def test_browser_menu_and_settings():
             page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
             page.click('[data-action="conf_up"]')
             page.wait_for_function("document.getElementById('detect-values').textContent.includes('Conf 0.55')", timeout=10000)
+            # 3 quick IoU clicks before server confirms - no lost clicks
+            page.click('[data-action="iou_up"]')
+            page.click('[data-action="iou_up"]')
+            page.click('[data-action="iou_up"]')
+            page.wait_for_function("document.getElementById('detect-values').textContent.includes('IoU 0.65')", timeout=10000)
             page.click("#menu-close")
 
             # Stop vs Disconnect
@@ -194,6 +199,44 @@ def test_browser_menu_and_settings():
             page.click('[data-action="disconnect"]')
             page.wait_for_function("!document.getElementById('login').classList.contains('hidden')", timeout=10000)
 
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_settings_restore_after_reconnect():
+    """Change conf/iou, restart server, reconnect, and assert confirmed settings restored."""
+    import httpx
+
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            page.click("#menu-btn")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            page.click('[data-action="conf_up"]')
+            page.click('[data-action="iou_up"]')
+            page.wait_for_function("document.getElementById('detect-values').textContent.includes('Conf 0.55')", timeout=10000)
+            page.wait_for_function("document.getElementById('detect-values').textContent.includes('IoU 0.55')", timeout=10000)
+            page.click("#menu-close")
+
+            stop_server(server, thread)
+            page.wait_for_function("document.getElementById('status').textContent !== 'connected'", timeout=15000)
+            server, thread = start_server()
+            page.wait_for_function("document.getElementById('status').textContent === 'connected'", timeout=30000)
+            page.wait_for_function("document.getElementById('detect-values').textContent.includes('Conf 0.55')", timeout=15000)
+            page.wait_for_function("document.getElementById('detect-values').textContent.includes('IoU 0.55')", timeout=15000)
             browser.close()
     finally:
         stop_server(server, thread)

@@ -155,3 +155,28 @@ def test_imgsz_whitelist(service):
         ws.send_bytes(jpeg())
         ws.receive_json()
         assert det.calls[-1]["imgsz"] == 640
+
+
+def test_local_detector_track_default_persist_true():
+    from detector import Detector
+    import detector as detmod
+    calls = []
+    class FakeModel:
+        names = {0: "person"}
+        def track(self, *args, **kwargs):
+            calls.append(kwargs)
+            class B: 
+                xyxy=None; conf=None; cls=None; id=None
+            class R:
+                boxes=B()
+                names={0:"person"}
+            return [R()]
+    d = Detector.__new__(Detector)
+    d.model = FakeModel()
+    d.cfg = type("C", (), {"conf":0.5,"iou":0.5,"imgsz":480,"max_accuracy":False,"classes":None,"tracker":"bytetrack.yaml"})()
+    d._lock = __import__("threading").Lock()
+    d.device = "cpu"; d.fp16=False; d.class_ids=None; d.native_imgsz=None
+    import numpy as np
+    frame = np.zeros((480,640,3), dtype=np.uint8)
+    d.track(frame)
+    assert calls and calls[0].get("persist") is True

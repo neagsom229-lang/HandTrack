@@ -187,3 +187,12 @@ def test_client_ip_trusts_xff_only_from_trusted_proxy(monkeypatch):
     }
     req2 = Request(scope2)
     assert server_app.client_ip(req2) == "198.51.100.7"
+
+    # All XFF entries trusted: fall back to direct peer.
+    scope3 = {
+        "type": "http",
+        "client": ("127.0.0.1", 1234),
+        "headers": [(b"x-forwarded-for", b"127.0.0.1, ::1")],
+    }
+    req3 = Request(scope3)
+    assert server_app.client_ip(req3) == "127.0.0.1"
