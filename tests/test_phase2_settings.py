@@ -141,3 +141,17 @@ def test_settings_resend_after_reconnect(service):
         ws.send_text('{"cmd":"set","settings":{"conf":0.65}}')
         ack = ws.receive_json()
         assert ack["settings"]["conf"] == pytest.approx(0.65)
+
+
+def test_imgsz_whitelist(service):
+    client, _, det = service
+    with connect(client) as ws:
+        ws.send_text('{"cmd":"set","settings":{"imgsz":640}}')
+        ack = ws.receive_json()
+        assert ack["settings"]["imgsz"] == 640
+        ws.send_text('{"cmd":"set","settings":{"imgsz":641}}')
+        err = ws.receive_json()
+        assert err.get("error") == "invalid_setting"
+        ws.send_bytes(jpeg())
+        ws.receive_json()
+        assert det.calls[-1]["imgsz"] == 640

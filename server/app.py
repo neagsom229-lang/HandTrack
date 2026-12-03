@@ -415,9 +415,13 @@ def client_ip(scope) -> str:
     headers = getattr(scope, "headers", None)
     forwarded = headers.get("x-forwarded-for") if headers else None
     if forwarded and _is_trusted_proxy(peer):
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+        # Walk right-to-left; ignore entries that are trusted proxies (proxy-added chain).
+        ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
+        for ip in reversed(ips):
+            if not _is_trusted_proxy(ip):
+                return ip
+        if ips:
+            return ips[0]
     return peer or "unknown"
 
 
@@ -552,6 +556,11 @@ def _apply_settings_patch(session: Session, patch: Any) -> tuple[bool, str | Non
                 if not isinstance(value, bool):
                     return False, "invalid_setting"
                 session.settings["paused"] = value
+            elif key == "imgsz":
+                if not isinstance(value, int) or isinstance(value, bool) or value not in {360, 480, 640}:
+                    return False, "invalid_setting"
+                session.settings["imgsz"] = value
+                session.settings["quality"] = f"1/1 @ {value}"
             else:
                 return False, "unknown_setting"
         _bump_settings_version(session)

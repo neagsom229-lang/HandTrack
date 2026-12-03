@@ -30,7 +30,7 @@ class FakeDetector:
     def __init__(self) -> None:
         self.cfg = SimpleNamespace(conf=0.5, iou=0.5, imgsz=320)
 
-    def track(self, frame):
+    def track(self, frame, *, conf=None, iou=None, imgsz=None, persist=True):
         h, w = frame.shape[:2]
         return [Detection((w * 0.2, h * 0.2, w * 0.4, h * 0.6), 0.9, 0, "person", 7)], 3.0
 
@@ -134,6 +134,66 @@ def test_browser_camera_overlay_and_reconnect():
                 f"window.__retrolens.responses >= {after_reconnect + 10}", timeout=30000
             )
             assert page.evaluate("document.getElementById('status').textContent") == "connected"
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_menu_and_settings():
+    """Menu opens via button/Tab/H/Esc/Close; settings confirmed after reconnect."""
+    import httpx
+
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+
+            # Menu button
+            page.click("#menu-btn")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            page.click("#menu-close")
+            page.wait_for_function("document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+
+            # Tab toggles menu
+            page.keyboard.press("Tab")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            page.keyboard.press("Escape")
+            page.wait_for_function("document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+
+            # H toggles hint bar
+            page.keyboard.press("h")
+            page.wait_for_function("!document.getElementById('hint-bar').classList.contains('hidden')", timeout=5000)
+            page.keyboard.press("h")
+            page.wait_for_function("document.getElementById('hint-bar').classList.contains('hidden')", timeout=5000)
+
+            # Start and change conf (server-confirmed)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            page.click("#menu-btn")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            page.click('[data-action="conf_up"]')
+            page.wait_for_function("document.getElementById('detect-values').textContent.includes('Conf 0.55')", timeout=10000)
+            page.click("#menu-close")
+
+            # Stop vs Disconnect
+            page.click("#stop")
+            page.wait_for_function("document.getElementById('status').textContent === 'stopped'", timeout=10000)
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=5000)
+
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 10", timeout=30000)
+            page.click("#menu-btn")
+            page.click('[data-action="disconnect"]')
+            page.wait_for_function("!document.getElementById('login').classList.contains('hidden')", timeout=10000)
+
             browser.close()
     finally:
         stop_server(server, thread)

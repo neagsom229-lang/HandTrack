@@ -179,10 +179,11 @@ def test_client_ip_trusts_xff_only_from_trusted_proxy(monkeypatch):
     req = Request(scope)
     assert server_app.client_ip(req) == "203.0.113.9"
 
+    # Trusted proxy: take rightmost non-trusted entry, ignoring client-written left entries.
     scope2 = {
         "type": "http",
         "client": ("127.0.0.1", 1234),
-        "headers": [(b"x-forwarded-for", b"198.51.100.7, 10.0.0.1")],
+        "headers": [(b"x-forwarded-for", b"203.0.113.99, 198.51.100.7")],
     }
     req2 = Request(scope2)
     assert server_app.client_ip(req2) == "198.51.100.7"
