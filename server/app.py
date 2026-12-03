@@ -85,7 +85,12 @@ def default_session_settings() -> dict[str, Any]:
         "imgsz": int(getattr(settings, "imgsz", 480)),
         "settings_version": 0,
         "portal_available": False,
+        "line_norm": None,
+        "zone_norm": None,
     }
+
+
+PAUSE_TRACK_TTL_S = 3.0
 
 
 @dataclass
@@ -107,6 +112,9 @@ class Session:
     closed: bool = False
     control_times: deque[float] = field(default_factory=deque)
     settings: dict[str, Any] = field(default_factory=default_session_settings)
+    last_boxes: list[dict[str, Any]] = field(default_factory=list)
+    last_counts: dict[str, Any] = field(default_factory=dict)
+    paused_at: float | None = None
 
 
 class Metrics:
@@ -210,6 +218,19 @@ def build_payload(
     """Build the JSON response with normalised boxes and counts."""
     height, width = frame.shape[:2]
     with session.lock:
+        old_size = session.frame_size
+        session.frame_size = (width, height)
+        if old_size != (width, height):
+            line_norm = session.settings.get("line_norm")
+            zone_norm = session.settings.get("zone_norm")
+            if line_norm and len(line_norm) == 4:
+                session.counter.set_line(tuple(
+                    int(round(float(v) * (width if i % 2 == 0 else height)))
+                    for i, v in enumerate(line_norm)
+                ))  # type: ignore[arg-type]
+            if zone_norm and isinstance(zone_norm, list):
+                px_pts = [(int(round(float(x) * width)), int(round(float(y) * height))) for x, y in zone_norm]
+                session.counter.set_zone(px_pts)
         # Ignore upstream tracker IDs on server: persist=False resets them per frame.
         # Session ByteTracker assigns stable per-session IDs via centroid association.
         tracking_detections = [replace(d, track_id=None) for d in detections]
@@ -219,7 +240,6 @@ def build_payload(
             datetime.now().astimezone().isoformat(timespec="milliseconds"),
             time.monotonic(),
         )
-        session.frame_size = (width, height)
         settings = dict(session.settings)
     boxes = []
     for detection, obj in zip(detections, objects):
@@ -235,7 +255,7 @@ def build_payload(
                 round(min(1.0, max(0.0, y2 / height)), 5),
             ],
         })
-    return {
+    payload = {
         "frame_id": frame_id,
         "boxes": boxes,
         "counts": {
@@ -243,12 +263,18 @@ def build_payload(
             "total_unique": dict(snapshot.total_unique),
             "line_in": snapshot.line_in,
             "line_out": snapshot.line_out,
+            "zone_in": snapshot.zone_in,
+            "zone_out": snapshot.zone_out,
         },
         "infer_ms": round(float(infer_ms), 2),
         "queue_wait_ms": round(float(queue_wait_ms), 2),
         "settings_version": int(settings.get("settings_version", 0)),
         "settings": settings,
+        "paused": bool(settings.get("paused", False)),
     }
+    session.last_boxes = boxes
+    session.last_counts = dict(payload["counts"])
+    return payload
 
 
 settings = Settings()
@@ -462,9 +488,18 @@ async def inference_worker(application: FastAPI) -> None:
         try:
             settings_snap = session_settings_snapshot(session)
             if settings_snap.get("paused"):
-                payload = await loop.run_in_executor(
-                    decode_pool, build_payload, session, frame_id, frame, [], 0.0, wait_ms
-                )
+                # Paused: drop without inference/count update.
+                snap = settings_snap
+                payload = {
+                    "frame_id": frame_id,
+                    "boxes": list(session.last_boxes),
+                    "counts": dict(session.last_counts) or {"now": {}, "total_unique": {}, "line_in": 0, "line_out": 0, "zone_in": 0, "zone_out": 0},
+                    "infer_ms": 0.0,
+                    "queue_wait_ms": round(float(wait_ms), 2),
+                    "settings_version": int(snap.get("settings_version", 0)),
+                    "settings": snap,
+                    "paused": True,
+                }
                 await session.websocket.send_json(payload)
                 session.last_frame_id = frame_id
                 continue
@@ -510,12 +545,59 @@ def _reject_nonfinite(value: Any) -> bool:
 
 
 def _valid_normalized_line(coords: Any) -> bool:
-    return (
+    if not (
         isinstance(coords, list)
         and len(coords) == 4
         and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in coords)
         and all(0.0 <= float(v) <= 1.0 for v in coords)
-    )
+    ):
+        return False
+    x1, y1, x2, y2 = [float(v) for v in coords]
+    # Endpoints distinct with a minimum length.
+    return math.hypot(x2 - x1, y2 - y1) >= 0.01
+
+
+def _valid_normalized_zone(points: Any) -> bool:
+    if not isinstance(points, list) or not (3 <= len(points) <= 8):
+        return False
+    pts = []
+    for p in points:
+        if not (isinstance(p, list) and len(p) == 2):
+            return False
+        x, y = p
+        if not (isinstance(x, (int, float)) and isinstance(y, (int, float)) and not isinstance(x, bool) and not isinstance(y, bool)):
+            return False
+        xf, yf = float(x), float(y)
+        if not (math.isfinite(xf) and math.isfinite(yf) and 0.0 <= xf <= 1.0 and 0.0 <= yf <= 1.0):
+            return False
+        pts.append((xf, yf))
+    # No duplicate points
+    if len(set((round(x, 6), round(y, 6)) for x, y in pts)) != len(pts):
+        return False
+    # Min area (shoelace)
+    area = 0.0
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        area += x1 * y2 - x2 * y1
+    if abs(area) * 0.5 < 1e-4:
+        return False
+    # Non-self-intersecting
+    def _ccw(a, b, c):
+        return (c[1]-a[1])*(b[0]-a[0]) > (b[1]-a[1])*(c[0]-a[0])
+    def _seg_inter(a,b,c,d):
+        return _ccw(a,c,d) != _ccw(b,c,d) and _ccw(a,b,c) != _ccw(a,b,d)
+    n = len(pts)
+    for i in range(n):
+        a, b = pts[i], pts[(i+1) % n]
+        for j in range(i+1, n):
+            c, d = pts[j], pts[(j+1) % n]
+            # skip adjacent edges and shared endpoints
+            if i == j or (i+1) % n == j or (j+1) % n == i:
+                continue
+            if _seg_inter(a,b,c,d):
+                return False
+    return True
 
 
 def _control_rate_limited(session: Session, limit: int = 60, window_s: float = 10.0) -> bool:
@@ -555,7 +637,27 @@ def _apply_settings_patch(session: Session, patch: Any) -> tuple[bool, str | Non
             elif key == "paused":
                 if not isinstance(value, bool):
                     return False, "invalid_setting"
+                was_paused = bool(session.settings.get("paused", False))
                 session.settings["paused"] = value
+                if value and not was_paused:
+                    session.paused_at = time.monotonic()
+                elif (not value) and was_paused:
+                    paused_for = time.monotonic() - (session.paused_at or time.monotonic())
+                    session.paused_at = None
+                    if paused_for >= PAUSE_TRACK_TTL_S:
+                        # Long pause: clear tracks but keep totals.
+                        session.tracker.reset()
+                        session.counter._hits.clear()
+                        session.counter._prev_side.clear()
+                        session.counter._prev_inside.clear()
+                        session.counter._last_point.clear()
+                    else:
+                        # Short pause: keep IDs/counts, clear velocities and crossing state.
+                        for obj in session.tracker._objects.values():
+                            obj.velocity = (0.0, 0.0)
+                        session.counter._prev_side.clear()
+                        session.counter._prev_inside.clear()
+                        session.counter._last_point.clear()
             elif key == "imgsz":
                 if not isinstance(value, int) or isinstance(value, bool) or value not in {360, 480, 640}:
                     return False, "invalid_setting"
@@ -605,13 +707,45 @@ async def handle_control(session: Session, text: str) -> bool:
         if not _valid_normalized_line(coords):
             await send_error(session, -1, "invalid_command")
             return True
+        norm = [round(float(v), 6) for v in coords]
         width, height = session.frame_size
-        if width > 0 and height > 0:
-            with session.lock:
+        with session.lock:
+            session.settings["line_norm"] = norm
+            _bump_settings_version(session)
+            if width > 0 and height > 0:
                 session.counter.set_line(tuple(
                     int(round(float(value) * (width if index % 2 == 0 else height)))
-                    for index, value in enumerate(coords)
+                    for index, value in enumerate(norm)
                 ))  # type: ignore[arg-type]
+            else:
+                session.counter.set_line(None)
+                session.counter._prev_side.clear()
+    elif action == "clear_line":
+        with session.lock:
+            session.settings["line_norm"] = None
+            _bump_settings_version(session)
+            session.counter.set_line(None)
+    elif action == "set_zone":
+        points = command.get("zone")
+        if not _valid_normalized_zone(points):
+            await send_error(session, -1, "invalid_command")
+            return True
+        norm = [[round(float(p[0]), 6), round(float(p[1]), 6)] for p in points]
+        width, height = session.frame_size
+        with session.lock:
+            session.settings["zone_norm"] = norm
+            _bump_settings_version(session)
+            if width > 0 and height > 0:
+                px_pts = [(int(round(float(x) * width)), int(round(float(y) * height))) for x, y in norm]
+                session.counter.set_zone(px_pts)
+            else:
+                session.counter.set_zone(None)
+                session.counter._prev_inside.clear()
+    elif action == "clear_zone":
+        with session.lock:
+            session.settings["zone_norm"] = None
+            _bump_settings_version(session)
+            session.counter.set_zone(None)
     elif action == "reset":
         with session.lock:
             session.counter.reset()
@@ -703,6 +837,23 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await send_error(session, -1, "invalid_frame")
                 continue
             session.last_frame_id += 1
+            if session.settings.get("paused"):
+                # Dropped on arrival: no queue, no inference worker time.
+                snap = session_settings_snapshot(session)
+                try:
+                    await session.websocket.send_json({
+                        "frame_id": session.last_frame_id,
+                        "boxes": list(session.last_boxes),
+                        "counts": dict(session.last_counts) or {"now": {}, "total_unique": {}, "line_in": 0, "line_out": 0, "zone_in": 0, "zone_out": 0},
+                        "infer_ms": 0.0,
+                        "queue_wait_ms": 0.0,
+                        "settings_version": int(snap.get("settings_version", 0)),
+                        "settings": snap,
+                        "paused": True,
+                    })
+                except Exception:
+                    session.closed = True
+                continue
             if session.inbox.full():
                 try:
                     session.inbox.get_nowait()

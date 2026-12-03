@@ -70,11 +70,20 @@ class CountingEngine:
         self._prev_side.clear()
         LOGGER.info("Count line: %s", line)
 
-    def set_zone(self, zone: Rect | None) -> None:
-        """Set/replace/clear the virtual count zone (mouse editable)."""
-        self.zone = zone
+    def set_zone(self, zone) -> None:
+        """Set/replace/clear the virtual count zone (rect or polygon points)."""
+        if zone is None:
+            self.zone = None
+        elif isinstance(zone, (list, tuple)) and zone and isinstance(zone[0], (list, tuple)) and len(zone[0]) == 2:
+            self.zone = [(int(x), int(y)) for x, y in zone]
+        else:
+            # rect (x1,y1,x2,y2)
+            x1, y1, x2, y2 = [int(v) for v in zone]
+            left, right = min(x1, x2), max(x1, x2)
+            top, bottom = min(y1, y2), max(y1, y2)
+            self.zone = [(left, top), (right, top), (right, bottom), (left, bottom)]
         self._prev_inside.clear()
-        LOGGER.info("Count zone: %s", zone)
+        LOGGER.info("Count zone: %s", self.zone)
 
     def reset(self) -> None:
         """Reset all counters and unique-ID memory; keep line/zone geometry."""
@@ -197,11 +206,26 @@ class CountingEngine:
     def _inside_zone(self, point: tuple[float, float]) -> bool:
         if self.zone is None:
             return False
-        x1, y1, x2, y2 = self.zone
-        left, right = min(x1, x2), max(x1, x2)
-        top, bottom = min(y1, y2), max(y1, y2)
         px, py = point
-        return left <= px <= right and top <= py <= bottom
+        zone = self.zone
+        # Rect tuple (x1,y1,x2,y2)
+        if isinstance(zone, tuple) and len(zone) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, (list, tuple)) for v in zone):
+            x1, y1, x2, y2 = zone
+            left, right = min(x1, x2), max(x1, x2)
+            top, bottom = min(y1, y2), max(y1, y2)
+            return left <= px <= right and top <= py <= bottom
+        # Polygon list of (x,y)
+        pts = list(zone)
+        inside = False
+        n = len(pts)
+        j = n - 1
+        for i in range(n):
+            xi, yi = pts[i]
+            xj, yj = pts[j]
+            if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / ((yj - yi) or 1e-12) + xi):
+                inside = not inside
+            j = i
+        return inside
 
 
 class CountLogger:

@@ -22,6 +22,7 @@
     <div class="sub">Total unique <b id="person-total">0</b></div>
     <div id="classes"></div>
     <div class="line" id="line-counts">LINE  IN 0  OUT 0</div>
+    <div class="line" id="zone-counts">ZONE  IN 0  OUT 0</div>
     <div class="sub" id="mode-state">MODE <b id="mode-label">COUNTING</b> ? <b id="state-label">IDLE</b></div>
   </section>
 
@@ -66,12 +67,19 @@
     <div class="menu-group">
       <div class="group-title">Counting</div>
       <div class="menu-row">
-        <button class="menu-action" data-action="draw_line" disabled title="Phase 4">Draw line</button>
-        <button class="menu-action" data-action="draw_zone" disabled title="Phase 4">Draw zone</button>
+        <button class="menu-action" data-action="draw_line">Draw line</button>
+        <button class="menu-action" data-action="clear_line">Clear line</button>
       </div>
       <div class="menu-row">
+        <button class="menu-action" data-action="draw_zone">Draw zone</button>
+        <button class="menu-action" data-action="undo_zone_point">Undo zone point</button>
+      </div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="clear_zone">Clear zone</button>
         <button class="menu-action" data-action="reset">Reset counts</button>
-        <button class="menu-action" data-action="pause" disabled title="Phase 5">Pause / Resume</button>
+      </div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="pause_toggle">Pause / Resume</button>
       </div>
     </div>
 
