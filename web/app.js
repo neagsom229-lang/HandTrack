@@ -38,7 +38,7 @@
   const SEND_WIDTH = 640;
   let token = null;
 
-  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false };
+  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0 };
 
   let ws = null;
   let running = false;
@@ -52,12 +52,17 @@
   let messageTimes = [];
   const sentAt = new Map();
   let line = [0.15, 0.5, 0.85, 0.5];
+  let zone = []; // normalized polygon points [[x,y],...]
+  let drawMode = 'none'; // none | line | zone
+  let zoneDraft = [];
   let dragging = -1;
   let boxes = [];
   let showHints = false;
-  let confirmed = { conf: 0.5, iou: 0.5, mode: 'counting', paused: false, settings_version: 0, portal_available: false };
+  let confirmed = { conf: 0.5, iou: 0.5, mode: 'counting', paused: false, settings_version: 0, portal_available: false, line_norm: null, zone_norm: null };
   let pendingSettingsTimer = null;
   let pendingPatch = {};
+  let lineSendTimer = null;
+  let lastLineSend = 0;
 
   const colors = {
     person: '#4d9fff', car: '#ffb24d', bottle: '#54d6a0',
@@ -111,6 +116,15 @@
     confirmed = { ...confirmed, ...settings };
     ui.detectValues.textContent = `Conf ${Number(confirmed.conf).toFixed(2)} ? IoU ${Number(confirmed.iou).toFixed(2)}`;
     ui.modeLabel.textContent = String(confirmed.mode || 'counting').toUpperCase();
+    if (Array.isArray(confirmed.line_norm) && confirmed.line_norm.length === 4) {
+      line = confirmed.line_norm.map(Number);
+    }
+    if (Array.isArray(confirmed.zone_norm)) {
+      zone = confirmed.zone_norm.map((p) => [Number(p[0]), Number(p[1])]);
+    } else if (confirmed.zone_norm === null) {
+      zone = [];
+    }
+    if (running) setStateLabel(confirmed.paused ? 'PAUSED' : 'COUNTING');
   }
 
   function updateDetectValues() {
@@ -247,12 +261,31 @@
       return row;
     }));
     ui.line.textContent = `LINE  IN ${counts.line_in || 0}  OUT ${counts.line_out || 0}`;
+    if (ui.zone) ui.zone.textContent = `ZONE  IN ${counts.zone_in || 0}  OUT ${counts.zone_out || 0}`;
   }
 
   function draw() {
     const w = overlay.clientWidth;
     const h = overlay.clientHeight;
     ctx.clearRect(0, 0, w, h);
+
+    // zone
+    const drawPoly = (pts, stroke, fill) => {
+      if (!pts || pts.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0] * w, pts[0][1] * h);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0] * w, pts[i][1] * h);
+      if (pts.length >= 3) ctx.closePath();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke();
+      for (const [px, py] of pts) {
+        ctx.fillStyle = stroke; ctx.beginPath(); ctx.arc(px*w, py*h, 5, 0, Math.PI*2); ctx.fill();
+      }
+    };
+    if (zone && zone.length >= 3) drawPoly(zone, '#43f59b', 'rgba(67,245,155,0.12)');
+    if (zoneDraft && zoneDraft.length) drawPoly(zoneDraft, '#ffd166', 'rgba(255,209,102,0.10)');
+
+    // boxes
     for (const box of boxes) {
       const [x1, y1, x2, y2] = box.xyxy_normalized || [];
       if (x1 === undefined) continue;
@@ -260,7 +293,8 @@
       ctx.strokeStyle = color;
       ctx.lineWidth = 2;
       ctx.strokeRect(x1 * w, y1 * h, (x2 - x1) * w, (y2 - y1) * h);
-      const label = `${box.cls} #${box.id} ${box.conf.toFixed(2)}`;
+      const pausedTag = confirmed.paused ? ' [PAUSED]' : '';
+      const label = `${box.cls} #${box.id} ${box.conf.toFixed(2)}${pausedTag}`;
       ctx.font = '12px system-ui, sans-serif';
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = color;
@@ -268,6 +302,8 @@
       ctx.fillStyle = '#081018';
       ctx.fillText(label, x1 * w + 4, Math.max(11, y1 * h - 3));
     }
+
+    // line
     ctx.strokeStyle = '#ff5b5b';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -280,11 +316,21 @@
       ctx.arc(line[i * 2] * w, line[i * 2 + 1] * h, 8, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    if (confirmed.paused) {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(0, 0, w, 36);
+      ctx.fillStyle = '#ffd166';
+      ctx.font = 'bold 20px system-ui, sans-serif';
+      ctx.fillText('PAUSED', 12, 26);
+    }
+
     window.__retrolens.painted = true;
   }
 
   function capture() {
     if (!running || !ws || ws.readyState !== WebSocket.OPEN || inFlight) return;
+    if (confirmed.paused) { inFlight = false; return; }
     if (video.readyState < 2 || !video.videoWidth) return;
     const scale = SEND_WIDTH / video.videoWidth;
     offscreen.width = SEND_WIDTH;
@@ -314,9 +360,63 @@
     ];
   }
 
+  function sendLineThrottled(final) {
+    const now = performance.now();
+    const doSend = () => { window.__retrolens.setLineSends += 1; sendControl({ cmd: 'set_line', line: [...line] }); };
+    if (final) {
+      clearTimeout(lineSendTimer);
+      lineSendTimer = null;
+      lastLineSend = now;
+      doSend();
+      return;
+    }
+    const elapsed = now - lastLineSend;
+    if (elapsed >= 125) { // ~8/s
+      lastLineSend = now;
+      doSend();
+    } else if (!lineSendTimer) {
+      lineSendTimer = setTimeout(() => {
+        lineSendTimer = null;
+        lastLineSend = performance.now();
+        doSend();
+      }, 125 - elapsed);
+    }
+  }
+
   overlay.addEventListener('pointerdown', (event) => {
     const [x, y] = pointerPos(event);
     const rect = overlay.getBoundingClientRect();
+    if (drawMode === 'zone') {
+      event.preventDefault();
+      // close polygon if clicking near first point and enough points
+      if (zoneDraft.length >= 3) {
+        const [fx, fy] = zoneDraft[0];
+        const dx = (x - fx) * rect.width;
+        const dy = (y - fy) * rect.height;
+        if (Math.hypot(dx, dy) < 20) {
+          zone = zoneDraft.slice();
+          sendControl({ cmd: 'set_zone', zone: zone.map(p => [p[0], p[1]]) });
+          zoneDraft = [];
+          drawMode = 'none';
+          draw();
+          return;
+        }
+      }
+      if (zoneDraft.length < 8) {
+        zoneDraft.push([x, y]);
+        draw();
+      }
+      return;
+    }
+    if (drawMode === 'line') {
+      event.preventDefault();
+      dragging = 2; // drawing new line
+      line[0] = x; line[1] = y; line[2] = x; line[3] = y;
+      overlay.setPointerCapture(event.pointerId);
+      draw();
+      return;
+    }
+    // normal mode: drag endpoints or near line
     for (let i = 0; i < 2; i++) {
       const px = line[i * 2] * rect.width;
       const py = line[i * 2 + 1] * rect.height;
@@ -324,23 +424,28 @@
       const dy = event.clientY - rect.top - py;
       if (Math.hypot(dx, dy) < 24) { dragging = i; overlay.setPointerCapture(event.pointerId); return; }
     }
-    if (Math.abs(y - (line[1] + line[3]) / 2) < 0.08) {
-      dragging = 0; overlay.setPointerCapture(event.pointerId);
-      line[0] = x; line[1] = y; line[2] = x + 0.6; line[3] = y;
-    }
   });
   overlay.addEventListener('pointermove', (event) => {
-    if (dragging < 0) return;
     const [x, y] = pointerPos(event);
+    if (dragging === 2) {
+      line[2] = x; line[3] = y;
+      draw();
+      sendLineThrottled(false);
+      return;
+    }
+    if (dragging < 0) return;
     line[dragging * 2] = x;
     line[dragging * 2 + 1] = y;
     draw();
+    sendLineThrottled(false);
   });
   overlay.addEventListener('pointerup', (event) => {
     if (dragging < 0) return;
+    const wasDrawing = dragging === 2;
     dragging = -1;
     try { overlay.releasePointerCapture(event.pointerId); } catch (_) {}
-    sendControl({ cmd: 'set_line', line });
+    if (wasDrawing) drawMode = 'none';
+    sendLineThrottled(true);
   });
 
   ui.start.addEventListener('click', async () => {
@@ -436,6 +541,13 @@
     if (action === 'iou_up') { nudgeSetting('iou', 0.05); return; }
     if (action === 'disconnect') { stopSession({ disconnect: true }); setMenu(false); return; }
     if (action === 'mode_counting') { sendControl({ cmd: 'set', settings: { mode: 'counting' } }); return; }
+    if (action === 'mode_portal' || action === 'mode_both') { ui.status.textContent = 'portal unavailable on web'; return; }
+    if (action === 'pause_toggle') { sendControl({ cmd: 'set', settings: { paused: !confirmed.paused } }); return; }
+    if (action === 'draw_line') { drawMode = drawMode === 'line' ? 'none' : 'line'; zoneDraft = []; draw(); return; }
+    if (action === 'draw_zone') { drawMode = drawMode === 'zone' ? 'none' : 'zone'; zoneDraft = []; draw(); return; }
+    if (action === 'clear_line') { line = [0.15,0.5,0.85,0.5]; sendControl({ cmd: 'clear_line' }); draw(); return; }
+    if (action === 'clear_zone') { zone = []; zoneDraft = []; sendControl({ cmd: 'clear_zone' }); draw(); return; }
+    if (action === 'undo_zone_point') { if (zoneDraft.length) { zoneDraft.pop(); draw(); } return; }
     console.info('[retrolens] action not implemented yet', action);
   }
 
@@ -465,8 +577,11 @@
     if (k === '-' || k === '_') { handleAction('conf_down'); return; }
     if (k === '[' || k === '{') { handleAction('iou_down'); return; }
     if (k === ']' || k === '}') { handleAction('iou_up'); return; }
-    if (k === 'escape' || event.key === 'Escape') { setMenu(false); return; }
-    // L Z S W F are later phases.
+    if (k === 'p' || k === ' ') { event.preventDefault(); handleAction('pause_toggle'); return; }
+    if (k === 'l') { handleAction('draw_line'); return; }
+    if (k === 'z') { handleAction('draw_zone'); return; }
+    if (k === 'escape' || event.key === 'Escape') { if (drawMode !== 'none') { drawMode='none'; zoneDraft=[]; draw(); return; } setMenu(false); return; }
+    // S W F are later phases.
   });
 
   addEventListener('resize', fit);

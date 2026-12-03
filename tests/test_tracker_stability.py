@@ -99,3 +99,21 @@ def test_many_detections_fast():
     ms = (time.perf_counter() - t0) * 1000
     # Robust generous limit for 30 frames total on CI/dev machines.
     assert ms < 1000, f"too slow: {ms:.1f}ms for 30 frames total"
+
+
+def test_many_detections_greedy_fallback():
+    # 30 detections => m*n can exceed 400, exercising greedy fallback path.
+    tracker = ByteTracker(match_ratio=0.3, max_age=30)
+    dets = [Detection((float(i*20), 100.0, float(i*20+15), 140.0), 0.9, 0, "person", None) for i in range(30)]
+    first_ids = None
+    for i in range(10):
+        moved = [Detection((d.xyxy[0]+i*0.5, d.xyxy[1], d.xyxy[2]+i*0.5, d.xyxy[3]), 0.9, 0, "person", None) for d in dets]
+        objs = tracker.update(moved, (480, 1000, 3), i)
+        assert len(objs) == 30
+        by_x = sorted(objs, key=lambda o: o.centroid[0])
+        ids = [o.track_id for o in by_x]
+        assert len(set(ids)) == 30
+        if first_ids is None:
+            first_ids = ids
+        else:
+            assert ids == first_ids

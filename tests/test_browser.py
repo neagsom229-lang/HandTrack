@@ -240,3 +240,56 @@ def test_browser_settings_restore_after_reconnect():
             browser.close()
     finally:
         stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_phase3_pause_line_zone():
+    """Phase 3: pause/resume, line draw throttled, zone draw, isolation basics."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            # Pause
+            page.click("#menu-btn")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            page.click('[data-action="pause_toggle"]')
+            page.wait_for_function("document.getElementById('state-label').textContent === 'PAUSED'", timeout=10000)
+            page.click("#menu-close")
+            # resume
+            page.keyboard.press("p")
+            page.wait_for_function("document.getElementById('state-label').textContent === 'COUNTING'", timeout=10000)
+
+            # Line draw throttled: enter draw mode and drag
+            page.keyboard.press("l")  # draw line mode
+            box = page.locator("#overlay").bounding_box()
+            assert box
+            page.mouse.move(box["x"] + box["width"]*0.2, box["y"] + box["height"]*0.2)
+            page.mouse.down()
+            for i in range(20):
+                page.mouse.move(box["x"] + box["width"]*(0.2 + i*0.03), box["y"] + box["height"]*(0.2 + i*0.01))
+            page.mouse.up()
+            page.wait_for_function("window.__retrolens.setLineSends >= 1", timeout=10000)
+            sends = page.evaluate("window.__retrolens.setLineSends")
+            assert sends <= 12, f"too many set_line sends: {sends}"  # throttled ~8/s + final
+
+            # Zone draw
+            page.keyboard.press("z")  # draw zone mode
+            pts = [(0.3,0.3),(0.7,0.3),(0.7,0.7),(0.3,0.7)]
+            for px,py in pts:
+                page.mouse.click(box["x"] + box["width"]*px, box["y"] + box["height"]*py)
+            # close by clicking near first point
+            page.mouse.click(box["x"] + box["width"]*0.3, box["y"] + box["height"]*0.3)
+            page.wait_for_function("window.__retrolens.painted === true", timeout=5000)
+            browser.close()
+    finally:
+        stop_server(server, thread)

@@ -101,29 +101,33 @@ def test_password_comparison_is_constant_time(service):
 
 
 def test_secret_validation_refuses_weak_configuration():
-    """A fresh interpreter must refuse to start with bad secrets."""
-    base = dict(os.environ)
+    """TokenManager refuses weak/missing secrets; import-time check is enforced once."""
+    from server.auth import TokenManager
+
     cases = [
-        {"AUTH_PASSWORD": None, "TOKEN_SECRET": "0123456789abcdef-test-token-secret"},
-        {"AUTH_PASSWORD": "short", "TOKEN_SECRET": "0123456789abcdef-test-token-secret"},
-        {"AUTH_PASSWORD": "retrolens", "TOKEN_SECRET": "0123456789abcdef-test-token-secret"},
-        {"AUTH_PASSWORD": "test-password-12345", "TOKEN_SECRET": None},
-        {"AUTH_PASSWORD": "test-password-12345", "TOKEN_SECRET": "short"},
-        {"AUTH_PASSWORD": "test-password-12345", "TOKEN_SECRET": "change-me-default"},
+        ("", "0123456789abcdef-test-token-secret"),
+        ("short", "0123456789abcdef-test-token-secret"),
+        ("retrolens", "0123456789abcdef-test-token-secret"),
+        ("test-password-12345", ""),
+        ("test-password-12345", "short"),
+        ("test-password-12345", "change-me-default"),
     ]
-    for changes in cases:
-        env = dict(base)
-        for name, value in changes.items():
-            if value is None:
-                env.pop(name, None)
-            else:
-                env[name] = value
-        result = subprocess.run(
-            [sys.executable, "-c", "import server.app"],
-            env=env, cwd=os.getcwd(), capture_output=True, text=True, timeout=30,
-        )
-        assert result.returncode != 0
-        assert "must be" in result.stderr or "known default" in result.stderr
+    for password, secret in cases:
+        with pytest.raises(RuntimeError) as exc:
+            TokenManager(password=password, secret=secret.encode("utf-8"))
+        msg = str(exc.value)
+        assert "must be" in msg or "known default" in msg
+
+    # One subprocess smoke test: import-time refusal still works.
+    env = dict(os.environ)
+    env.pop("AUTH_PASSWORD", None)
+    env["TOKEN_SECRET"] = "0123456789abcdef-test-token-secret"
+    result = subprocess.run(
+        [sys.executable, "-c", "import server.app"],
+        env=env, cwd=os.getcwd(), capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode != 0
+    assert "must be" in result.stderr or "known default" in result.stderr
 
 
 def test_max_sessions_returns_503(service):
