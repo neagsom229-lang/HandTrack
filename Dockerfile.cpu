@@ -16,11 +16,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements-server.txt ./
-RUN pip install -r requirements-server.txt \
- && pip uninstall -y opencv-python || true \
+# Install CPU-only torch first so ultralytics does not pull CUDA wheels.
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 torchvision==0.29.2 \
+ && pip install -r requirements-server.txt \
+ && pip uninstall -y opencv-python opencv-python-headless || true \
  && pip install --no-deps opencv-python-headless==4.14.0.94 \
- && pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 torchvision==0.29.2 \
- && python -c "import torch, torchvision, cv2; assert torch.__version__.startswith('2.15.0'), torch.__version__; assert torchvision.__version__.startswith('0.29.2'), torchvision.__version__; print(cv2.__version__)"
+ && python -c "import torch, torchvision, cv2; assert torch.__version__.startswith('2.15.0'), torch.__version__; assert torchvision.__version__.startswith('0.29.2'), torchvision.__version__; assert '+cpu' in torch.__version__, torch.__version__; print(cv2.__version__)"
 
 COPY . .
 RUN python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
