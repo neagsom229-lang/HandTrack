@@ -610,3 +610,38 @@ def test_browser_phase4_screenshot_large_noisy_png_valid(tmp_path):
             browser.close()
     finally:
         stop_server(server, thread)
+
+@pytest.mark.browser
+def test_browser_phase4_screenshot_fine_pointer_ignores_share_mock():
+    """Desktop/fine pointer: even if navigator.share exists, use download not share."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            page.evaluate("""() => {
+              window.__shareCalls = 0;
+              const mockShare = async (data) => { window.__shareCalls++; return; };
+              const mockCanShare = (data) => true;
+              try { Object.defineProperty(navigator, 'share', {value: mockShare, configurable: true}); } catch(e) { navigator.share = mockShare; }
+              try { Object.defineProperty(navigator, 'canShare', {value: mockCanShare, configurable: true}); } catch(e) { navigator.canShare = mockCanShare; }
+            }""")
+            # confirm fine pointer in this context
+            is_coarse = page.evaluate("() => window.matchMedia('(pointer: coarse)').matches")
+            assert is_coarse is False
+
+            with page.expect_download(timeout=10000) as dl_info:
+                page.keyboard.press("s")
+            dl = dl_info.value
+            assert dl.suggested_filename.startswith("retrolens-")
+            share_calls = page.evaluate("() => window.__shareCalls")
+            assert share_calls == 0
+            browser.close()
+    finally:
+        stop_server(server, thread)

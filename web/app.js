@@ -602,13 +602,14 @@
     c.toBlob(async (blob) => {
       if (!blob) { ui.status.textContent = 'screenshot failed'; return; }
       const file = new File([blob], name, { type: 'image/png' });
-      if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      if (coarse && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
         try {
           await navigator.share({ files: [file], title: 'Retrolens screenshot' });
           ui.status.textContent = 'screenshot shared/saved';
           return;
         } catch (e) {
-          // user cancelled or share failed - fall through to download
+          // share cancelled or rejected (e.g. iOS lack of user activation) - fall back to download
         }
       }
       const url = URL.createObjectURL(blob);
