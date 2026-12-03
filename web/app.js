@@ -41,7 +41,7 @@
   const SEND_WIDTH = 640;
   let token = null;
 
-  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0, confirmedLineNorm: null, confirmedZoneNorm: null, cameraFacing: 'environment' };
+  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0, confirmedLineNorm: null, confirmedZoneNorm: null, cameraFacing: 'environment', zoom: 1 };
 
   let ws = null;
   let running = false;
@@ -52,6 +52,8 @@
   let captureTimer = null;
   let cameraSize = '--';
   let cameraFacing = 'environment'; // 'environment' = back, 'user' = front
+  let zoom = 1.0;
+  const ZOOM_MIN = 1.0, ZOOM_MAX = 4.0, ZOOM_STEP = 0.25;
   let lastLatency = 0;
   let lastJpegBytes = 0;
   let lastQuality = { imgsz: 480, infer_ms: 0, queue_wait_ms: 0, jpeg_bytes: 0 };
@@ -75,6 +77,39 @@
     cup: '#d688ff', chair: '#ff8a8a',
   };
 
+  function cropRect() {
+    const s = 1 / zoom;
+    return { x: (1 - s) / 2, y: (1 - s) / 2, w: s, h: s };
+  }
+  function convertCropNorm(pt, fromZoom, toZoom) {
+    const fullX = 0.5 + (pt[0] - 0.5) / fromZoom;
+    const fullY = 0.5 + (pt[1] - 0.5) / fromZoom;
+    return [0.5 + (fullX - 0.5) * toZoom, 0.5 + (fullY - 0.5) * toZoom];
+  }
+  function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+  function updateZoomUi() {
+    const el = document.getElementById('zoom-label');
+    if (el) el.textContent = `${zoom.toFixed(2).replace(/\.00$/,'.0').replace(/(\.\d)0$/, '$1')}x`;
+    window.__retrolens.zoom = zoom;
+  }
+  function setZoom(next) {
+    const nz = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next / ZOOM_STEP) * ZOOM_STEP));
+    if (Math.abs(nz - zoom) < 0.001) return;
+    const oldZ = zoom;
+    zoom = nz;
+    // convert line/zone to new crop space so they stay at same full-frame position
+    line = [convertCropNorm([line[0],line[1]], oldZ, zoom), convertCropNorm([line[2],line[3]], oldZ, zoom)].flat().map(clamp01);
+    if (zone && zone.length) zone = zone.map(p => convertCropNorm(p, oldZ, zoom).map(clamp01));
+    if (zoneDraft && zoneDraft.length) zoneDraft = zoneDraft.map(p => convertCropNorm(p, oldZ, zoom).map(clamp01));
+    updateZoomUi();
+  window.__retrolens.setZoom = setZoom;
+    fit();
+    // resend geometry in new crop space
+    sendLineThrottled(true);
+    if (zone.length >= 3) sendControl({ cmd: 'set_zone', zone: zone.map(p => [p[0], p[1]]) });
+    draw();
+  }
+
   function fit() {
     const vw = video.videoWidth || 1280;
     const vh = video.videoHeight || 720;
@@ -88,6 +123,8 @@
       el.style.height = `${h}px`;
       el.style.left = `${left}px`;
       el.style.top = `${top}px`;
+      el.style.transformOrigin = 'center center';
+      el.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
     }
     const dpr = Math.min(2, devicePixelRatio || 1);
     overlay.width = Math.floor(w * dpr);
@@ -398,10 +435,13 @@
     if (!running || !ws || ws.readyState !== WebSocket.OPEN || inFlight) return;
     if (confirmed.paused) { inFlight = false; return; }
     if (video.readyState < 2 || !video.videoWidth) return;
-    const scale = SEND_WIDTH / video.videoWidth;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const cr = cropRect();
+    const sx = cr.x * vw, sy = cr.y * vh, sw = cr.w * vw, sh = cr.h * vh;
+    const scale = SEND_WIDTH / sw;
     offscreen.width = SEND_WIDTH;
-    offscreen.height = Math.max(1, Math.round(video.videoHeight * scale));
-    offctx.drawImage(video, 0, 0, offscreen.width, offscreen.height);
+    offscreen.height = Math.max(1, Math.round(sh * scale));
+    offctx.drawImage(video, sx, sy, sw, sh, 0, 0, offscreen.width, offscreen.height);
     const dataUrl = offscreen.toDataURL('image/jpeg', 0.7);
     const binary = atob(dataUrl.split(',')[1]);
     const bytes = new Uint8Array(binary.length);
@@ -704,6 +744,9 @@
     if (action === 'screenshot') { saveScreenshot(); return; }
     if (action === 'fullscreen') { toggleFullscreen(); return; }
     if (action === 'flip_camera') { toggleCameraFacing(); return; }
+    if (action === 'zoom_in') { setZoom(zoom + ZOOM_STEP); return; }
+    if (action === 'zoom_out') { setZoom(zoom - ZOOM_STEP); return; }
+    if (action === 'zoom_reset') { setZoom(1.0); return; }
     console.info('[retrolens] action not implemented yet', action);
   }
 
@@ -744,6 +787,12 @@
   });
 
   addEventListener('resize', fit);
+  const stage = document.getElementById('stage');
+  if (stage) stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
+    setZoom(zoom + delta);
+  }, { passive: false });
   updateDetectValues();
   fit();
 })();

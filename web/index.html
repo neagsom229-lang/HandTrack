@@ -8,8 +8,7 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <video id="video" autoplay playsinline muted></video>
-  <canvas id="overlay"></canvas>
+  <div id="stage"><video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas></div>
 
   <div class="login" id="login">
     <input id="password" type="password" placeholder="Server password" autocomplete="current-password">
@@ -88,6 +87,14 @@
       <div class="group-title">Camera</div>
       <div class="menu-row">
         <button class="menu-action" data-action="flip_camera" id="flip-camera-btn">Camera: Back</button>
+      </div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="zoom_out">Zoom -</button>
+        <button class="menu-action" data-action="zoom_in">Zoom +</button>
+      </div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="zoom_reset">Zoom reset</button>
+        <span class="detect-label" id="zoom-label">1.0x</span>
       </div>
     </div>
 

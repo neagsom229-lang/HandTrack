@@ -1,5 +1,6 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, sans-serif; color: #eef2f7; }
+#stage { position:absolute; inset:0; overflow:hidden; }
 #video, #overlay { position: absolute; }
 #video { background: #000; z-index: 0; }
 #overlay { background: transparent; z-index: 1; touch-action: none; cursor: crosshair; }

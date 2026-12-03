@@ -682,3 +682,34 @@ def test_browser_flip_camera_toggle():
             browser.close()
     finally:
         stop_server(server, thread)
+
+@pytest.mark.browser
+def test_browser_zoom_controls():
+    """Zoom in/out/reset updates label and zoom state; capture still flows."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.wait_for_function("window.__retrolens.zoom === 1", timeout=5000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            page.click("#menu-btn")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            page.click("[data-action='zoom_in']")
+            page.wait_for_function("window.__retrolens.zoom > 1", timeout=5000)
+            z1 = page.evaluate("window.__retrolens.zoom")
+            assert z1 > 1
+            page.click("[data-action='zoom_in']")
+            page.wait_for_function(f"window.__retrolens.zoom > {z1}", timeout=5000)
+            page.click("[data-action='zoom_reset']")
+            page.wait_for_function("window.__retrolens.zoom === 1", timeout=5000)
+            # capture still flows after zoom changes
+            before = page.evaluate("window.__retrolens.responses")
+            page.wait_for_function(f"window.__retrolens.responses > {before}", timeout=10000)
+            browser.close()
+    finally:
+        stop_server(server, thread)

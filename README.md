@@ -73,6 +73,7 @@ Endpoints: `/` static client, `POST /auth/token` (password -> signed token), `/h
 | W | Fullscreen | Fullscreen API or pseudo-fullscreen fallback; does not rely on Esc |
 | P | Pause/Resume | P only (Space not used) |
 | Menu: Camera | Flip Front/Back | Defaults to back camera (`facingMode: environment`), switchable while running |
+| Menu/Wheel: Zoom | Zoom in/out/reset | Digital center crop (1x-4x); capture+overlay stay aligned for better small-target detection |
 | Esc | Close menu/cancel draw | |
 
 Hotkeys are ignored while typing in inputs. The Q disconnect confirmation uses a native modal dialog (blocks input while open).
