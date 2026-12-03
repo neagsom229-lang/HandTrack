@@ -219,8 +219,12 @@ class Camera:
         height = int(profile.get("height", 0))
         fps = int(profile.get("fps", self.cfg.fps) or self.cfg.fps)
         self._configure(cap, code, width, height, fps, self.cfg.is_file)
+        requested_fourcc = code
+        readback_fourcc = fourcc_str(int(cap.get(cv2.CAP_PROP_FOURCC) or 0)).strip() or code
+        LOGGER.info("Camera configure: requested fourcc=%s readback fourcc=%s %dx%d", requested_fourcc, readback_fourcc, width, height)
         ok, measured = self._warmup_and_measure(cap)
         if not ok:
+            LOGGER.warning("Camera profile open failed warmup: requested fourcc=%s readback fourcc=%s measured=%.1f", requested_fourcc, readback_fourcc, measured)
             cap.release()
             return False
         self.cap = cap
@@ -325,6 +329,7 @@ class Camera:
                 LOGGER.info("Keeping cached camera profile (%.1f FPS) over slower probe (%.1f FPS)", cached_fps, new_fps)
             if self._open_profile(profile):
                 return True
+            LOGGER.warning("Probe selected %s %dx%d @ %.1f measured FPS but open_profile failed; falling back to legacy", profile.get("fourcc"), profile.get("width"), profile.get("height"), float(profile.get("measured_fps", 0)))
         if self._open_legacy():
             return True
         raise CameraError(
