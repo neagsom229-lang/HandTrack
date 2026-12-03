@@ -387,3 +387,53 @@ def test_browser_line_draw_letterbox_non_16_9():
             browser.close()
     finally:
         stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_final_line_ack_race_and_rate_limit_retry():
+    """Older ack:set_line must not clear pending final; rate limit triggers bounded retry."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            result = page.evaluate("""() => {
+              const ws = window.__retrolens._ws;
+              const oldLine = [0.1,0.1,0.9,0.1];
+              const finalLine = [0.2,0.2,0.8,0.8];
+              // set confirmed to old, pending final to new
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({ack:'set_line', settings:{line_norm: oldLine, conf:0.5, iou:0.5, mode:'counting', paused:false, settings_version:99}})}));
+              window.__retrolens._setPendingFinalLine(finalLine);
+              // older ack arrives with old line - must NOT clear pending final
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({ack:'set_line', settings:{line_norm: oldLine, conf:0.5, iou:0.5, mode:'counting', paused:false, settings_version:100}})}));
+              const stillPending = JSON.stringify(window.__retrolens._pendingFinalLine()) === JSON.stringify(finalLine);
+              // rate limited error should trigger retry
+              const before = window.__retrolens.setLineSends;
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({frame_id:-1, error:'control_rate_limited'})}));
+              return {stillPending, before, after: window.__retrolens.setLineSends};
+            }""")
+            assert result["stillPending"] is True
+            # wait for retry timer
+            page.wait_for_timeout(500)
+            after = page.evaluate("window.__retrolens.setLineSends")
+            assert after >= result["before"] + 1
+            # now confirm final line - should clear pending
+            cleared = page.evaluate("""() => {
+              const ws = window.__retrolens._ws;
+              const finalLine = [0.2,0.2,0.8,0.8];
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({ack:'set_line', settings:{line_norm: finalLine, conf:0.5, iou:0.5, mode:'counting', paused:false, settings_version:101}})}));
+              return window.__retrolens._pendingFinalLine() === null;
+            }""")
+            assert cleared is True
+            browser.close()
+    finally:
+        stop_server(server, thread)

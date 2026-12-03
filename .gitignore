@@ -16,3 +16,8 @@ oci-layout
 
 pytest_full*.txt
 
+
+importtime.txt
+
+pytest_browser*.txt
+

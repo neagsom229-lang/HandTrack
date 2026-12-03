@@ -172,6 +172,7 @@
     console.log('[retrolens] ws connect', { url: wsUrl, hasToken: Boolean(token) });
     ws = new WebSocket(wsUrl, [token]);
     ws.binaryType = 'arraybuffer';
+    window.__retrolens._ws = ws;
     ui.status.textContent = 'connecting';
     ui.dot.classList.remove('on');
     ws.onopen = () => {
@@ -192,9 +193,16 @@
       } catch (_) { return; }
       if (msg.error) {
         ui.status.textContent = `error: ${msg.error}`;
-        if (msg.error === 'control_rate_limited' && pendingFinalLine) {
+        if (msg.error === 'control_rate_limited' && pendingFinalLine && pendingFinalLineRetries < 5) {
           const retry = [...pendingFinalLine];
-          setTimeout(() => { if (ws && ws.readyState === WebSocket.OPEN) { window.__retrolens.setLineSends += 1; sendControl({ cmd: 'set_line', line: retry }); } }, 300);
+          const delay = 300 * Math.pow(2, pendingFinalLineRetries);
+          pendingFinalLineRetries += 1;
+          setTimeout(() => {
+            if (ws && ws.readyState === WebSocket.OPEN && pendingFinalLine) {
+              window.__retrolens.setLineSends += 1;
+              sendControl({ cmd: 'set_line', line: retry });
+            }
+          }, delay);
         }
         return;
       }
@@ -204,7 +212,10 @@
       }
 
       if (msg.settings) applyConfirmedSettings(msg.settings);
-      if (msg.ack === 'set_line') { pendingFinalLine = null; }
+      if (pendingFinalLine && lineEq(confirmed.line_norm, pendingFinalLine)) {
+        pendingFinalLine = null;
+        pendingFinalLineRetries = 0;
+      }
       if (msg.type === 'state' || (msg.ack && !('boxes' in msg))) {
         return;
       }
@@ -371,11 +382,15 @@
   }
 
   let pendingFinalLine = null;
+  let pendingFinalLineRetries = 0;
+  const lineEq = (a,b,eps=0.002) => Array.isArray(a)&&Array.isArray(b)&&a.length===4&&b.length===4&&a.every((v,i)=>Math.abs(v-b[i])<=eps);
+  window.__retrolens._pendingFinalLine = () => pendingFinalLine;
+  window.__retrolens._setPendingFinalLine = (v) => { pendingFinalLine = v; pendingFinalLineRetries = 0; };
   function sendLineThrottled(final) {
     const now = performance.now();
     const doSend = (isFinal) => {
       window.__retrolens.setLineSends += 1;
-      if (isFinal) pendingFinalLine = [...line];
+      if (isFinal) { pendingFinalLine = [...line]; pendingFinalLineRetries = 0; }
       sendControl({ cmd: 'set_line', line: [...line] });
     };
     if (final) {
