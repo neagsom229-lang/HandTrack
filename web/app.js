@@ -41,7 +41,7 @@
   const SEND_WIDTH = 640;
   let token = null;
 
-  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0, confirmedLineNorm: null, confirmedZoneNorm: null, cameraFacing: 'environment', zoom: 1 };
+  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0, confirmedLineNorm: null, confirmedZoneNorm: null, cameraFacing: 'environment', zoom: 1, lockedTrackId: null };
 
   let ws = null;
   let running = false;
@@ -65,6 +65,7 @@
   let drawMode = 'none'; // none | line | zone
   let zoneDraft = [];
   let dragging = -1;
+  let lockedTrackId = null;
   let panning = false, panPointerId = null, panStartClient = null, panStartCenter = null;
   const activePointers = new Map();
   let pinching = false, pinchStartDist = 0, pinchStartZoom = 1, pinchStartCenter = null, pinchStartPan = null;
@@ -329,6 +330,27 @@
       inFlight = false;
       boxes = msg.boxes || [];
       if (msg.quality) lastQuality = { ...lastQuality, ...msg.quality };
+      // auto-follow locked target
+      if (lockedTrackId !== null && zoom > 1) {
+        const lb = boxes.find(b => Number(b.id) === Number(lockedTrackId));
+        if (lb && lb.xyxy_normalized) {
+          const [x1,y1,x2,y2] = lb.xyxy_normalized;
+          const cr = cropRect();
+          const targetFullX = cr.x + ((x1+x2)/2) * cr.w;
+          const targetFullY = cr.y + ((y1+y2)/2) * cr.h;
+          const dx = Math.abs(targetFullX - panX), dy = Math.abs(targetFullY - panY);
+          if (dx > 0.01 || dy > 0.01) {
+            setPan(targetFullX, targetFullY, true);
+            const now = performance.now();
+            if (!window.__retrolens._lastFollowResend || now - window.__retrolens._lastFollowResend > 500) {
+              window.__retrolens._lastFollowResend = now;
+              sendLineThrottled(true);
+              if (zone.length >= 3) sendControl({ cmd: 'set_zone', zone: zone.map(p => [p[0], p[1]]) });
+            }
+          }
+        }
+      }
+      window.__retrolens.lockedTrackId = lockedTrackId;
       updateCounts(msg.counts || {});
       draw();
       window.__retrolens.responses += 1;
@@ -416,9 +438,14 @@
       const [x1, y1, x2, y2] = box.xyxy_normalized || [];
       if (x1 === undefined) continue;
       const color = colors[box.cls] || '#66e0ff';
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
+      const isLocked = lockedTrackId !== null && Number(box.id) === Number(lockedTrackId);
+      ctx.strokeStyle = isLocked ? '#ffd166' : color;
+      ctx.lineWidth = isLocked ? 4 : 2;
       ctx.strokeRect(x1 * w, y1 * h, (x2 - x1) * w, (y2 - y1) * h);
+      if (isLocked) {
+        ctx.fillStyle = 'rgba(255,209,102,0.18)';
+        ctx.fillRect(x1 * w, y1 * h, (x2 - x1) * w, (y2 - y1) * h);
+      }
       const pausedTag = confirmed.paused ? ' [PAUSED]' : '';
       const label = `${box.cls} #${box.id} ${box.conf.toFixed(2)}${pausedTag}`;
       ctx.font = '12px system-ui, sans-serif';
@@ -449,6 +476,15 @@
       ctx.fillStyle = '#ffd166';
       ctx.font = 'bold 20px system-ui, sans-serif';
       ctx.fillText('PAUSED', 12, 26);
+    }
+    if (lockedTrackId !== null) {
+      const locked = boxes.find(b => Number(b.id) === Number(lockedTrackId));
+      const label = locked ? `TARGET #${lockedTrackId} ${locked.cls}` : `TARGET #${lockedTrackId} lost`;
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(w - 260, 0, 260, 34);
+      ctx.fillStyle = locked ? '#ffd166' : '#ff5b5b';
+      ctx.font = 'bold 16px system-ui, sans-serif';
+      ctx.fillText(label, w - 250, 23);
     }
 
     window.__retrolens.painted = true;
@@ -574,6 +610,15 @@
       const dy = event.clientY - rect.top - py;
       if (Math.hypot(dx, dy) < 24) { dragging = i; overlay.setPointerCapture(event.pointerId); return; }
     }
+    // tap box to lock target
+    const hit = boxes.find(b => { const a=b.xyxy_normalized||[]; return a.length===4 && x>=a[0]&&x<=a[2]&&y>=a[1]&&y<=a[3]; });
+    if (hit) {
+      lockedTrackId = (lockedTrackId !== null && Number(lockedTrackId) === Number(hit.id)) ? null : Number(hit.id);
+      window.__retrolens.lockedTrackId = lockedTrackId;
+      draw();
+      return;
+    }
+    if (lockedTrackId !== null) { lockedTrackId = null; window.__retrolens.lockedTrackId = null; draw(); }
     if (zoom > 1) {
       panning = true; panPointerId = event.pointerId;
       panStartClient = [event.clientX, event.clientY];
@@ -848,7 +893,7 @@
     if (k === 'z') { handleAction('draw_zone'); return; }
     if (k === 's') { handleAction('screenshot'); return; }
     if (k === 'w') { handleAction('fullscreen'); return; }
-    if (k === 'escape' || event.key === 'Escape') { if (drawMode !== 'none') { drawMode='none'; zoneDraft=[]; draw(); return; } setMenu(false); return; }
+    if (k === 'escape' || event.key === 'Escape') { if (drawMode !== 'none') { drawMode='none'; zoneDraft=[]; draw(); return; } if (lockedTrackId !== null) { lockedTrackId=null; window.__retrolens.lockedTrackId=null; draw(); return; } setMenu(false); return; }
     // F filter is portal-phase; C/X local-only for now.
   });
 

@@ -74,6 +74,7 @@ Endpoints: `/` static client, `POST /auth/token` (password -> signed token), `/h
 | P | Pause/Resume | P only (Space not used) |
 | Menu: Camera | Flip Front/Back | Defaults to back camera (`facingMode: environment`), switchable while running |
 | Menu/Wheel/Pinch: Zoom + Pan | Zoom in/out/reset, drag/pinch pan | Digital crop (1x-4x); capture+overlay stay aligned for better small/off-center target detection |
+| Tap target | Lock/follow object | Tap a box to lock target; auto-pan follows when zoomed; Esc unlocks |
 | Esc | Close menu/cancel draw | |
 
 Hotkeys are ignored while typing in inputs. The Q disconnect confirmation uses a native modal dialog (blocks input while open).
