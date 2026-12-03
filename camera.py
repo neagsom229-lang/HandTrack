@@ -21,6 +21,7 @@ import numpy as np
 from config import CameraConfig
 
 LOGGER = logging.getLogger(__name__)
+_LOW_FPS_SESSION_CACHE: dict[str, dict] = {}
 PROFILE_PATH = Path(__file__).resolve().parent / "camera_profile.json"
 
 
@@ -312,37 +313,36 @@ class Camera:
 
         if not self.cfg.reprobe:
             cached = self._load_profile(str(self._source))
-            if cached is not None:
-                fps = float(cached.get("measured_fps", 0))
-                if fps >= 20.0:
-                    if self._open_profile(cached):
-                        return True
-                else:
-                    LOGGER.warning("Cached camera profile is below 20 FPS (%.1f FPS, fourcc=%s); skipping reprobe. Use --reprobe to rescan.",
-                                   fps, cached.get("fourcc"))
-                    if self._open_profile(cached):
-                        return True
-                    # fall through to legacy without reprobing
-                    if self._open_legacy():
-                        return True
-                    raise CameraError(f"Could not open camera {self.cfg.source!r} using cached low-FPS profile or legacy fallback.")
+            if cached is not None and float(cached.get("measured_fps", 0)) >= 20.0:
+                if self._open_profile(cached):
+                    return True
+            low = _LOW_FPS_SESSION_CACHE.get(str(self._source))
+            if low is not None and not self.cfg.reprobe:
+                LOGGER.warning("Low-FPS probe already seen this session for %s (%.1f FPS, %s); skipping reprobe. Use --reprobe to rescan.",
+                               self._source, float(low.get("measured_fps", 0)), low.get("fourcc"))
+                if self._open_profile(low):
+                    return True
+                if self._open_legacy():
+                    return True
+                raise CameraError(f"Could not open camera {self.cfg.source!r} using session-cached low-FPS profile or legacy fallback.")
         profile = self._probe()
         if profile is not None:
             new_fps = float(profile.get("measured_fps", 0))
-            profile["low_quality"] = new_fps < 20.0
             cached = self._load_profile(str(self._source))
             cached_fps = float(cached.get("measured_fps", 0)) if cached else 0.0
-            # Cache to avoid slow reprobe next start; don't overwrite a good profile with a worse one.
-            if cached is None or cached_fps < 20.0 or new_fps >= cached_fps or bool(cached.get("low_quality")):
-                self._save_profile(str(self._source), profile)
-            else:
-                LOGGER.info("Keeping cached camera profile (%.1f FPS) over slower probe (%.1f FPS)", cached_fps, new_fps)
             if new_fps >= 20.0:
+                # Never overwrite a good profile with a slower one.
+                if cached is None or cached_fps < 20.0 or new_fps >= cached_fps:
+                    self._save_profile(str(self._source), profile)
+                else:
+                    LOGGER.info("Keeping cached camera profile (%.1f FPS) over slower probe (%.1f FPS)", cached_fps, new_fps)
                 if self._open_profile(profile):
                     return True
                 LOGGER.warning("Probe selected %s %dx%d @ %.1f measured FPS but open_profile failed; falling back to legacy", profile.get("fourcc"), profile.get("width"), profile.get("height"), new_fps)
             else:
-                LOGGER.warning("Camera probe found no mode >=20 FPS (best %s %dx%d @ %.1f measured FPS). Caching result to avoid reprobe; use --reprobe to rescan.",
+                # Session-only: do not disk-cache low-FPS results.
+                _LOW_FPS_SESSION_CACHE[str(self._source)] = profile
+                LOGGER.warning("Camera probe found no mode >=20 FPS (best %s %dx%d @ %.1f measured FPS). Session-only cache; use --reprobe to rescan.",
                                profile.get("fourcc"), profile.get("width"), profile.get("height"), new_fps)
                 if self._open_profile(profile):
                     return True
