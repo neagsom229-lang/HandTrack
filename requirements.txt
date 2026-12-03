@@ -12,3 +12,6 @@ pytest>=8.0,<10
 
 # For CUDA on Windows/Linux, replace the torch/torchvision lines above with the
 # matching wheels from https://pytorch.org/get-started/locally/ (same versions).
+
+scipy>=1.10
+
