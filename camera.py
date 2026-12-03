@@ -162,7 +162,7 @@ class Camera:
         deadline = time.monotonic() + 12.0
         for backend, code, width, height, fps in self._candidates:
             if time.monotonic() > deadline:
-                LOGGER.warning("Camera probe time budget reached; using modes found so far")
+                LOGGER.warning("Camera probe time budget reached; using modes found so far (probe incomplete)")
                 break
             key = (backend, code, width, height)
             if key in seen:
@@ -245,7 +245,7 @@ class Camera:
         )
         if not self.cfg.is_file and (self.width < self.cfg.width or self.height < self.cfg.height):
             LOGGER.warning(
-                "Requested %dx%d but camera max is %dx%d (hardware limit) — using real values",
+                "Requested %dx%d but camera reported %dx%d for this mode (last probed/opened, not a full hardware max) - using real values",
                 self.cfg.width, self.cfg.height, self.width, self.height,
             )
         return True
@@ -286,7 +286,7 @@ class Camera:
             }
             self._save_profile(str(self._source), self.profile)
             if self.width < self.cfg.width or self.height < self.cfg.height:
-                LOGGER.warning("Camera max is %dx%d (hardware limit) — using real values",
+                LOGGER.warning("Camera reported %dx%d for this mode (last probed/opened, not a full hardware max) - using real values",
                                self.width, self.height)
             return True
         return False
@@ -312,18 +312,18 @@ class Camera:
 
         if not self.cfg.reprobe:
             cached = self._load_profile(str(self._source))
-            if cached is not None and float(cached.get("measured_fps", 0)) >= 10.0:
+            if cached is not None and float(cached.get("measured_fps", 0)) >= 20.0:
                 if self._open_profile(cached):
                     return True
             elif cached is not None:
                 LOGGER.warning("Cached camera profile is too slow (%.1f FPS); ignoring",
                                float(cached.get("measured_fps", 0)))
         profile = self._probe()
-        if profile is not None and float(profile.get("measured_fps", 0)) >= 10.0:
+        if profile is not None and float(profile.get("measured_fps", 0)) >= 20.0:
             cached = self._load_profile(str(self._source))
             cached_fps = float(cached.get("measured_fps", 0)) if cached else 0.0
             new_fps = float(profile.get("measured_fps", 0))
-            if cached is None or new_fps >= cached_fps or cached_fps < 10.0:
+            if cached is None or new_fps >= cached_fps or cached_fps < 20.0:
                 self._save_profile(str(self._source), profile)
             else:
                 LOGGER.info("Keeping cached camera profile (%.1f FPS) over slower probe (%.1f FPS)", cached_fps, new_fps)
