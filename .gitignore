@@ -7,3 +7,9 @@ __pycache__/
 # Docker image archives
 *.tar
 *.tar.gz
+
+# OCI build artifacts
+blobs/
+index.json
+manifest.json
+oci-layout
