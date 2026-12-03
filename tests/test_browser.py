@@ -343,3 +343,47 @@ def test_browser_line_drag_15s_ends_at_released_position():
             browser.close()
     finally:
         stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_line_draw_letterbox_non_16_9():
+    """Non-16:9 viewport: overlay letterboxed, drawn line maps to normalized coords."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 900, "height": 700})  # not 16:9
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            # confirm letterbox: overlay size differs from viewport in at least one dim
+            dims = page.evaluate("""() => {
+              const r = document.getElementById('overlay').getBoundingClientRect();
+              return {ow:r.width, oh:r.height, vw:innerWidth, vh:innerHeight};
+            }""")
+            assert dims["ow"] < dims["vw"] or dims["oh"] < dims["vh"]
+            page.keyboard.press("l")
+            box = page.locator("#overlay").bounding_box()
+            assert box
+            sx, sy, ex, ey = 0.2, 0.25, 0.8, 0.75
+            page.mouse.move(box["x"] + box["width"]*sx, box["y"] + box["height"]*sy)
+            page.mouse.down()
+            page.mouse.move(box["x"] + box["width"]*ex, box["y"] + box["height"]*ey)
+            page.mouse.up()
+            page.wait_for_function(
+                """([sx,sy,ex,ey]) => {
+                    const ln = window.__retrolens && window.__retrolens.confirmedLineNorm;
+                    if (!ln || ln.length !== 4) return false;
+                    return Math.abs(ln[0]-sx)<0.03 && Math.abs(ln[1]-sy)<0.03 && Math.abs(ln[2]-ex)<0.03 && Math.abs(ln[3]-ey)<0.03;
+                }""",
+                arg=[sx,sy,ex,ey],
+                timeout=15000,
+            )
+            browser.close()
+    finally:
+        stop_server(server, thread)
