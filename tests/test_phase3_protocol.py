@@ -1,5 +1,5 @@
 """Phase 3 protocol tests: line/zone/mode/pause."""
-import os, time, math
+import os, time, math, json
 import cv2, numpy as np, pytest
 from fastapi.testclient import TestClient
 
@@ -277,3 +277,24 @@ def test_long_pause_new_person_gets_unused_id_and_unique_increments(service):
             assert new_total.get("person", 0) == old_total.get("person", 0) + 1
     finally:
         server_app.PAUSE_TRACK_TTL_S = old_ttl
+
+
+def test_quality_fields_present_and_no_secrets(service):
+    client, _ = service
+    with connect(client) as ws:
+        ws.send_bytes(jpeg()); r = ws.receive_json()
+        q = r.get("quality") or {}
+        for k in ("imgsz", "jpeg_bytes", "infer_ms", "queue_wait_ms"):
+            assert k in q
+        assert isinstance(q["imgsz"], int)
+        assert isinstance(q["jpeg_bytes"], int)
+        # paused result
+        ws.send_text('{"cmd":"set","settings":{"paused":true}}'); ws.receive_json()
+        ws.send_bytes(jpeg()); rp = ws.receive_json()
+        qp = rp.get("quality") or {}
+        for k in ("imgsz", "jpeg_bytes", "infer_ms", "queue_wait_ms"):
+            assert k in qp
+        payload_text = json.dumps(rp)
+        for secret in [os.environ.get("AUTH_PASSWORD",""), os.environ.get("TOKEN_SECRET",""), os.environ.get("API_KEY","")]:
+            if secret:
+                assert secret not in payload_text

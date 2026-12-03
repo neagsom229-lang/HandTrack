@@ -18,7 +18,7 @@ Web:      browser getUserMedia -> 640px JPEG @12fps -> WS /ws
           -> JSON {boxes(normalized), counts, infer_ms} -> browser overlay
 ```
 
-Web quick start:
+## Web quick start (local)
 
 ```bat
 pip install -r requirements-server.txt
@@ -28,14 +28,67 @@ python -c "import secrets; print(secrets.token_hex(32))"  REM copy output -> TOK
 set AUTH_PASSWORD=<paste-generated-password>
 set TOKEN_SECRET=<paste-generated-token-secret>
 set API_KEY=<paste-or-generate-script-key>
-python -m uvicorn server.app:app --host 127.0.0.1 --port 8000
-REM open http://127.0.0.1:8000/ and log in with AUTH_PASSWORD (token in WS subprotocol)
-python scripts/load_test.py --clients 4 --duration 5 --url http://127.0.0.1:8000 --api-key <same-api-key>
+python -m uvicorn server.app:app --host 127.0.0.1 --port 8000 --ws-max-size 4194304
+REM open http://127.0.0.1:8000/ and log in with AUTH_PASSWORD
 ```
 
-Endpoints: `/` static client, `POST /auth/token` (password -> 10-minute signed token), `/health`, `/metrics` (fps, inference latency, queue wait, queue depth, CPU %, GPU %, active sessions), `/ws` binary JPEG in / JSON out. The browser uses a login box and passes the token as the WebSocket subprotocol; tokens are never logged. Scripts can still use the `X-API-Key` header (env `API_KEY`) — API keys in URLs are rejected.
+## Web quick start (ngrok)
 
-Required env settings: `AUTH_PASSWORD` and `TOKEN_SECRET` (both must be >=16 chars and not common defaults; generate with `python -c "import secrets; print(secrets.token_hex(24))"`). Other env settings: `API_KEY`, `TOKEN_TTL`, `CORS_ORIGINS`, `MAX_SESSIONS`, `RATE_LIMIT_PER_MIN`, `MAX_FRAME_BYTES`, `MODEL_WEIGHTS`, `DEVICE`, `IMGSZ`, `CONF`, `IOU`, `MIN_HITS`, `CLASSES`.
+```bat
+REM Start server on loopback, then expose with ngrok
+python -m uvicorn server.app:app --host 127.0.0.1 --port 8000 --ws-max-size 4194304
+ngrok http 8000
+REM Open the ngrok https URL in browser and log in
+```
+
+If behind a trusted proxy chain, set `TRUSTED_PROXY_IPS` (comma-separated) so rate limiting uses the correct client IP. Default trusts loopback only.
+
+## Required env vars
+
+| Var | Required | Notes |
+|---|---|---|
+| `AUTH_PASSWORD` | yes | >=16 chars, not a known default |
+| `TOKEN_SECRET` | yes | >=16 chars, not a known default |
+| `API_KEY` | for scripts | Used by scripts via `X-API-Key`; never in URL |
+| `TRUSTED_PROXY_IPS` | when proxied | Comma-separated trusted proxy IPs; default `127.0.0.1,::1,localhost` |
+
+Other env settings: `TOKEN_TTL`, `CORS_ORIGINS`, `MAX_SESSIONS`, `RATE_LIMIT_PER_MIN`, `MAX_FRAME_BYTES`, `MODEL_WEIGHTS`, `DEVICE`, `IMGSZ`, `CONF`, `IOU`, `MIN_HITS`, `CLASSES`.
+
+Endpoints: `/` static client, `POST /auth/token` (password -> signed token), `/health`, `/metrics`, `/ws` binary JPEG in / JSON out.
+
+## Web hotkeys
+
+| Key | Action | Notes |
+|---|---|---|
+| Tab | Menu open/close | |
+| H | Hints on/off | |
+| Q | Disconnect | Confirmation dialog |
+| M | Mode | Shows "Portal/Both unavailable on web; mode remains COUNTING" |
+| R | Reset counts | |
+| + / - | Confidence | Server-confirmed, debounced |
+| [ / ] | IoU | Server-confirmed, debounced |
+| L | Draw line | Drag; throttled updates + final send |
+| Z | Draw zone | Click points; close near first point |
+| S | Screenshot | Browser-side PNG; if stopped shows message; on iPhone if opened in tab long-press/Share |
+| W | Fullscreen | Fullscreen API or pseudo-fullscreen fallback; does not rely on Esc |
+| P | Pause/Resume | P only (Space not used) |
+| Esc | Close menu/cancel draw | |
+
+Hotkeys are ignored while typing in inputs. The Q disconnect confirmation uses a native modal dialog (blocks input while open).
+
+## Web vs local differences
+
+- **Tracking/counting**: Web uses per-session centroid ByteTracker with velocity+Hungarian/greedy assignment and upstream IDs stripped for isolation; local desktop uses Ultralytics tracker (`persist=True`). Counts/IDs can differ in complex crossings/occlusions.
+- **Portal**: Portal/Both unavailable on web server (counting only).
+- **Quality values**: Web HUD shows web values: imgsz (server), infer ms (server), rtt ms (client), jpeg KB, recv fps (client). No stride governor.
+
+## Known limits
+
+- Long pause (>=3s) clears tracks but keeps totals; the same person can get a new track ID and Total unique may increase by 1 after min_hits. IDs are monotonic per session (never reused).
+- Low-FPS/low-light cameras can produce unstable detection/counting; camera mode probing is hardware/driver dependent.
+- Browser WebSocket/control limits apply; final line send has bounded retries but extreme spam can be rate-limited.
+- iPhone fullscreen may use pseudo-fullscreen fallback when Fullscreen API is unavailable.
+
 
 The shared worker uses a single FIFO ready queue: each session has one pending frame (maxsize-1 inbox), so sessions are served strictly oldest-waiting-first. JPEG decode and inference run in thread pools, never on the asyncio loop.
 

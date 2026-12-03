@@ -440,61 +440,208 @@ def test_browser_final_line_ack_race_and_rate_limit_retry():
 
 
 @pytest.mark.browser
-def test_browser_phase4_screenshot_fullscreen_quality_hotkeys():
-    """Phase 4: screenshot, fullscreen, quality HUD, M/Q/S/W/P hotkeys."""
+def test_browser_phase4_screenshot():
+    """Screenshot: no-op when stopped, PNG download when running."""
     server, thread = start_server()
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
-            )
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
             page = browser.new_page(viewport={"width": 1000, "height": 700})
             page.goto(BASE)
-            page.fill("#password", PASSWORD)
-            page.click("#login-btn")
+            page.fill("#password", PASSWORD); page.click("#login-btn")
             page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
-
-            # Screenshot when stopped -> message
             page.keyboard.press("s")
             page.wait_for_function("document.getElementById('status').textContent.includes('screenshot unavailable')", timeout=5000)
-
             page.click("#start")
             page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            with page.expect_download(timeout=10000) as dl_info:
+                page.keyboard.press("s")
+            suggested = dl_info.value.suggested_filename
+            assert suggested.startswith("retrolens-") and suggested.endswith(".png")
+            browser.close()
+    finally:
+        stop_server(server, thread)
 
-            # Quality HUD
+
+@pytest.mark.browser
+def test_browser_phase4_fullscreen_fallback():
+    """Fullscreen toggles via API or pseudo-fullscreen fallback; no Esc dependency."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            page.keyboard.press("w")
+            page.wait_for_timeout(500)
+            is_fs = page.evaluate("() => Boolean(document.fullscreenElement) || document.body.classList.contains('pseudo-fullscreen')")
+            assert is_fs is True
+            page.keyboard.press("w")
+            page.wait_for_timeout(500)
+            is_fs2 = page.evaluate("() => Boolean(document.fullscreenElement) || document.body.classList.contains('pseudo-fullscreen')")
+            assert is_fs2 is False
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_phase4_quality_hud():
+    """Quality HUD shows web server/client values."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
             page.wait_for_function("document.getElementById('quality-hud').textContent.includes('imgsz')", timeout=10000)
             page.wait_for_function("document.getElementById('quality-hud').textContent.includes('jpeg')", timeout=10000)
+            page.wait_for_function("document.getElementById('quality-hud').textContent.includes('recv')", timeout=10000)
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_phase4_hotkeys_and_typing_guard():
+    """M unavailable message, Q confirm disconnect, P only (no Space), ignore typing targets."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
 
             # M shows unavailable message
             page.keyboard.press("m")
             page.wait_for_function("document.getElementById('status').textContent.includes('Portal/Both unavailable')", timeout=5000)
 
-            # Screenshot download
-            with page.expect_download(timeout=10000) as dl_info:
-                page.keyboard.press("s")
-            dl = dl_info.value
-            suggested = dl.suggested_filename
-            assert suggested.startswith("retrolens-") and suggested.endswith(".png")
+            # P toggles pause, Space does not
+            page.keyboard.press("p")
+            page.wait_for_function("document.getElementById('state-label').textContent === 'PAUSED'", timeout=10000)
+            page.keyboard.press("Space")
+            page.wait_for_timeout(300)
+            assert page.evaluate("document.getElementById('state-label').textContent") == "PAUSED"
+            page.keyboard.press("p")
+            page.wait_for_function("document.getElementById('state-label').textContent === 'COUNTING'", timeout=10000)
 
-            # Fullscreen toggle (may fall back to pseudo in headless)
-            page.keyboard.press("w")
-            page.wait_for_timeout(500)
-            # either real fullscreen or pseudo class
-            is_fs = page.evaluate("() => Boolean(document.fullscreenElement) || document.body.classList.contains('pseudo-fullscreen')")
-            # toggle back
-            page.keyboard.press("w")
-            page.wait_for_timeout(500)
+            # Typing guard: focus input and press hotkeys should not toggle hints
+            page.evaluate("() => { const i=document.createElement('input'); i.id='tmp-input'; document.body.appendChild(i); i.focus(); }")
+            page.keyboard.press("h")
+            page.wait_for_timeout(300)
+            assert page.evaluate("document.getElementById('hint-bar').classList.contains('hidden')") is True
 
-            # Q disconnect with confirmation
+            # Q confirm disconnect
+            page.click("body")  # blur input
             dialog_msg = {}
             def on_dialog(dialog):
-                dialog_msg['msg'] = dialog.message
+                dialog_msg["msg"] = dialog.message
                 dialog.accept()
             page.on("dialog", on_dialog)
             page.keyboard.press("q")
             page.wait_for_function("!document.getElementById('login').classList.contains('hidden')", timeout=10000)
-            assert 'Disconnect' in dialog_msg.get('msg', '')
+            assert "Disconnect" in dialog_msg.get("msg", "")
 
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_phase4_screenshot_large_noisy_png_valid(tmp_path):
+    """Screenshot download of noisy 1280x720 frame >2MB is a valid PNG."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            page.evaluate("""() => {
+              const w=1280,h=720;
+              const c=document.createElement('canvas'); c.width=w; c.height=h;
+              const ctx=c.getContext('2d');
+              const img=ctx.createImageData(w,h);
+              let seed = 0x9e3779b9;
+              const buf = new Uint32Array(img.data.buffer);
+              for (let i=0;i<buf.length;i++){
+                // xorshift32 - good randomness, hard for PNG to compress
+                seed = (seed ^ (seed << 13)) >>> 0;
+                seed = (seed ^ (seed >>> 17)) >>> 0;
+                seed = (seed ^ (seed << 5)) >>> 0;
+                buf[i] = (seed | 0xff000000) >>> 0; // keep alpha 255
+              }
+              ctx.putImageData(img,0,0);
+              window.__retrolens._testShotCanvas = c;
+            }""")
+            hook_ok = page.evaluate("!!(window.__retrolens._testShotCanvas && window.__retrolens._testShotCanvas.width===1280)")
+            assert hook_ok
+
+            with page.expect_download(timeout=15000) as dl_info:
+                page.keyboard.press("s")
+            dl = dl_info.value
+            out = tmp_path / dl.suggested_filename
+            dl.save_as(str(out))
+            assert out.exists()
+            data = out.read_bytes()
+            assert data[:8] == b"\x89PNG\r\n\x1a\n"
+            import cv2
+            img = cv2.imread(str(out), cv2.IMREAD_UNCHANGED)
+            assert img is not None, "cv2 could not decode PNG"
+            assert img.shape[1] == 1280 and img.shape[0] == 720, f"shape={img.shape}"
+            assert len(data) > 2 * 1024 * 1024, f"expected >2MB, got {len(data)} shape={img.shape}"
+
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+@pytest.mark.browser
+def test_browser_phase4_screenshot_fine_pointer_ignores_share_mock():
+    """Desktop/fine pointer: even if navigator.share exists, use download not share."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            page.evaluate("""() => {
+              window.__shareCalls = 0;
+              const mockShare = async (data) => { window.__shareCalls++; return; };
+              const mockCanShare = (data) => true;
+              try { Object.defineProperty(navigator, 'share', {value: mockShare, configurable: true}); } catch(e) { navigator.share = mockShare; }
+              try { Object.defineProperty(navigator, 'canShare', {value: mockCanShare, configurable: true}); } catch(e) { navigator.canShare = mockCanShare; }
+            }""")
+            # confirm fine pointer in this context
+            is_coarse = page.evaluate("() => window.matchMedia('(pointer: coarse)').matches")
+            assert is_coarse is False
+
+            with page.expect_download(timeout=10000) as dl_info:
+                page.keyboard.press("s")
+            dl = dl_info.value
+            assert dl.suggested_filename.startswith("retrolens-")
+            share_calls = page.evaluate("() => window.__shareCalls")
+            assert share_calls == 0
             browser.close()
     finally:
         stop_server(server, thread)
