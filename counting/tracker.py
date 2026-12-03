@@ -82,32 +82,49 @@ class ByteTracker:
                 cx, cy = det.centroid
                 for tid in candidates:
                     obj = self._objects[tid]
-                    dt = max(1, frame_index - obj.last_seen)
+                    dt = min(5, max(1, frame_index - obj.last_seen))
                     ox, oy = obj.centroid
                     vx, vy = obj.velocity
                     px, py = ox + vx * dt, oy + vy * dt
                     row.append(math.hypot(cx - px, cy - py))
                 costs.append(row)
-            # optimal small assignment by brute force permutations
+            # Assignment: Hungarian for small/medium, greedy fallback for large.
             m, n = len(items), len(candidates)
-            best_cost = float('inf')
             best_assign = [-1] * m
             if n > 0 and m > 0:
-                # limit brute force
-                from itertools import permutations
-                k = min(m, n)
-                for perm in permutations(range(n), k):
-                    cost = 0.0
-                    ok = True
-                    for di, ci in enumerate(perm):
-                        c = costs[di][ci]
-                        if c > max_distance:
-                            ok = False
-                            break
-                        cost += c
-                    if ok and cost < best_cost:
-                        best_cost = cost
-                        best_assign = list(perm) + [-1] * (m - k)
+                if m * n <= 400:
+                    try:
+                        from scipy.optimize import linear_sum_assignment  # type: ignore
+                        import numpy as _np
+                        cost_mat = _np.array(costs, dtype=float)
+                        cost_mat[cost_mat > max_distance] = max_distance + 1e6
+                        ri, ci = linear_sum_assignment(cost_mat)
+                        for r, c in zip(ri.tolist(), ci.tolist()):
+                            if costs[r][c] <= max_distance:
+                                best_assign[r] = c
+                    except Exception:
+                        # greedy fallback
+                        used_c = set()
+                        for r in range(m):
+                            best_c, best_v = -1, float('inf')
+                            for c in range(n):
+                                if c in used_c: 
+                                    continue
+                                v = costs[r][c]
+                                if v < best_v and v <= max_distance:
+                                    best_v, best_c = v, c
+                            if best_c >= 0:
+                                best_assign[r] = best_c
+                                used_c.add(best_c)
+                else:
+                    used_c = set()
+                    pairs = sorted((costs[r][c], r, c) for r in range(m) for c in range(n) if costs[r][c] <= max_distance)
+                    seen_r, seen_c = set(), set()
+                    for v, r, c in pairs:
+                        if r in seen_r or c in seen_c:
+                            continue
+                        best_assign[r] = c
+                        seen_r.add(r); seen_c.add(c)
             for (di, det), ci in zip(items, best_assign):
                 if ci >= 0:
                     tid = candidates[ci]
@@ -133,7 +150,7 @@ class ByteTracker:
                     velocity=(0.0, 0.0),
                 )
             else:
-                dt = max(1, frame_index - obj.last_seen)
+                dt = min(5, max(1, frame_index - obj.last_seen))
                 px, py = obj.centroid
                 cx, cy = detection.centroid
                 obj.velocity = ((cx - px) / dt, (cy - py) / dt)
@@ -160,7 +177,7 @@ class ByteTracker:
             if tid in used or obj.class_id != detection.class_id:
                 continue
             # Constant-velocity prediction before matching (minimal crossing improvement).
-            dt = max(1, frame_index - obj.last_seen)
+            dt = min(5, max(1, frame_index - obj.last_seen))
             ox, oy = obj.centroid
             vx, vy = getattr(obj, "velocity", (0.0, 0.0))
             px, py = ox + vx * dt, oy + vy * dt

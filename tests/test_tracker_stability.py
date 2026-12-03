@@ -84,3 +84,17 @@ def test_stationary_person_single_id():
     det = [Detection((100.0,100.0,140.0,180.0),0.9,0,"person",None)]
     ids = [tracker.update(det, (300,300,3), i)[0].track_id for i in range(30)]
     assert len(set(ids)) == 1
+
+
+def test_many_detections_fast():
+    import time
+    tracker = ByteTracker(match_ratio=0.2, max_age=30)
+    # 20 detections moving slowly
+    dets = [Detection((float(i*30), 100.0, float(i*30+20), 140.0), 0.9, 0, "person", None) for i in range(20)]
+    t0 = time.perf_counter()
+    for i in range(30):
+        moved = [Detection((d.xyxy[0]+i, d.xyxy[1], d.xyxy[2]+i, d.xyxy[3]), 0.9, 0, "person", None) for d in dets]
+        objs = tracker.update(moved, (480, 1280, 3), i)
+        assert len(objs) == 20
+    ms = (time.perf_counter() - t0) * 1000
+    assert ms < 200, f"too slow: {ms:.1f}ms"
