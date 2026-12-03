@@ -37,7 +37,7 @@
   let running = false;
   let inFlight = false;
   let frameId = 0;
-  let backoff = 500;
+  let backoff = 1000;
   let reconnectTimer = null;
   let captureTimer = null;
   let cameraSize = '--';
@@ -79,14 +79,17 @@
     if (!running || !token) return;
     clearTimeout(reconnectTimer);
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}/ws`, [token]);
+    const wsUrl = `${proto}://${location.host}/ws`;
+    console.log('[retrolens] ws connect', { url: wsUrl, hasToken: Boolean(token) });
+    ws = new WebSocket(wsUrl, [token]);
     ws.binaryType = 'arraybuffer';
     ui.status.textContent = 'connecting';
     ui.dot.classList.remove('on');
     ws.onopen = () => {
-      backoff = 500;
+      backoff = 1000;
       ui.status.textContent = 'connected';
       ui.dot.classList.add('on');
+      console.log('[retrolens] ws open');
     };
     ws.onmessage = (event) => {
       let msg;
@@ -117,20 +120,30 @@
       ui.latency.textContent = `${lastLatency} ms`;
     };
     ws.onclose = (event) => {
-      ui.status.textContent = event.code === 4401 ? 'session expired' : 'reconnecting';
+      const reason = event.reason ? ` ${event.reason}` : '';
+      console.warn('[retrolens] ws close', { code: event.code, reason: event.reason, wasClean: event.wasClean });
       ui.dot.classList.remove('on');
       inFlight = false;
       if (event.code === 4401) {
         token = null;
         ui.login.classList.remove('hidden');
+        ui.status.textContent = `ws closed ${event.code}${reason || ' session expired'}`;
         return;
       }
       if (running) {
+        const retrySec = (backoff / 1000).toFixed(0);
+        ui.status.textContent = `ws closed ${event.code}${reason} retry ${retrySec}s`;
         reconnectTimer = setTimeout(connect, backoff);
         backoff = Math.min(10000, backoff * 2);
+      } else {
+        ui.status.textContent = `ws closed ${event.code}${reason}`;
       }
     };
-    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+    ws.onerror = (event) => {
+      console.error('[retrolens] ws error', event);
+      ui.status.textContent = 'ws error';
+      try { ws.close(); } catch (_) {}
+    };
   }
 
   function updateCounts(counts) {
