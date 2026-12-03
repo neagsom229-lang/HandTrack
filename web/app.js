@@ -34,13 +34,14 @@
     modeLabel: document.getElementById('mode-label'),
     stateLabel: document.getElementById('state-label'),
     detectValues: document.getElementById('detect-values'),
+    flipCameraBtn: document.getElementById('flip-camera-btn'),
   };
 
   const TARGET_FPS = 12;
   const SEND_WIDTH = 640;
   let token = null;
 
-  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0, confirmedLineNorm: null, confirmedZoneNorm: null };
+  window.__retrolens = { responses: 0, sent: 0, person: 0, painted: false, setLineSends: 0, setZoneSends: 0, confirmedLineNorm: null, confirmedZoneNorm: null, cameraFacing: 'environment' };
 
   let ws = null;
   let running = false;
@@ -50,6 +51,7 @@
   let reconnectTimer = null;
   let captureTimer = null;
   let cameraSize = '--';
+  let cameraFacing = 'environment'; // 'environment' = back, 'user' = front
   let lastLatency = 0;
   let lastJpegBytes = 0;
   let lastQuality = { imgsz: 480, infer_ms: 0, queue_wait_ms: 0, jpeg_bytes: 0 };
@@ -138,6 +140,38 @@
   }
 
   function setStateLabel(text) { ui.stateLabel.textContent = text; }
+
+  function updateCameraFacingUi() {
+    const label = cameraFacing === 'environment' ? 'Camera: Back' : 'Camera: Front';
+    if (ui.flipCameraBtn) ui.flipCameraBtn.textContent = label;
+    window.__retrolens.cameraFacing = cameraFacing;
+  }
+
+  async function restartCameraStream() {
+    const old = video.srcObject;
+    if (old) old.getTracks().forEach((track) => track.stop());
+    video.srcObject = null;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 }, facingMode: { ideal: cameraFacing } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    try { await video.play(); } catch (e) { console.error('[retrolens] play() after flip failed', e); throw e; }
+    fit();
+  }
+
+  async function toggleCameraFacing() {
+    cameraFacing = cameraFacing === 'environment' ? 'user' : 'environment';
+    updateCameraFacingUi();
+    if (!running) { ui.status.textContent = cameraFacing === 'environment' ? 'back camera selected' : 'front camera selected'; return; }
+    try {
+      await restartCameraStream();
+      ui.status.textContent = cameraFacing === 'environment' ? 'back camera active' : 'front camera active';
+    } catch (err) {
+      console.error('[retrolens] flip camera failed', err);
+      ui.status.textContent = `camera flip error: ${err.name}`;
+    }
+  }
 
   function stopSession(opts = {}) {
     const disconnect = Boolean(opts.disconnect);
@@ -499,7 +533,7 @@
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+        video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 }, facingMode: { ideal: cameraFacing } },
         audio: false,
       });
       video.srcObject = stream;
@@ -669,6 +703,7 @@
     if (action === 'undo_zone_point') { if (zoneDraft.length) { zoneDraft.pop(); draw(); } return; }
     if (action === 'screenshot') { saveScreenshot(); return; }
     if (action === 'fullscreen') { toggleFullscreen(); return; }
+    if (action === 'flip_camera') { toggleCameraFacing(); return; }
     console.info('[retrolens] action not implemented yet', action);
   }
 

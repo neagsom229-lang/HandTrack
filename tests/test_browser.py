@@ -645,3 +645,40 @@ def test_browser_phase4_screenshot_fine_pointer_ignores_share_mock():
             browser.close()
     finally:
         stop_server(server, thread)
+
+@pytest.mark.browser
+def test_browser_flip_camera_toggle():
+    """Flip camera toggles front/back; works before and during stream."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            # default back/environment
+            page.wait_for_function("window.__retrolens.cameraFacing === 'environment'", timeout=5000)
+            page.click("#menu-btn")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            assert page.inner_text("#flip-camera-btn") == "Camera: Back"
+            # flip before start
+            page.click("#flip-camera-btn")
+            page.wait_for_function("window.__retrolens.cameraFacing === 'user'", timeout=5000)
+            assert page.inner_text("#flip-camera-btn") == "Camera: Front"
+            # flip back and start
+            page.click("#flip-camera-btn")
+            page.wait_for_function("window.__retrolens.cameraFacing === 'environment'", timeout=5000)
+            page.click("#menu-close")
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            # flip while running
+            page.click("#menu-btn")
+            page.wait_for_function("!document.getElementById('menu').classList.contains('hidden')", timeout=5000)
+            page.click("#flip-camera-btn")
+            page.wait_for_function("window.__retrolens.cameraFacing === 'user'", timeout=10000)
+            page.wait_for_function("document.getElementById('status').textContent.includes('front camera active')", timeout=10000)
+            assert page.inner_text("#flip-camera-btn") == "Camera: Front"
+            browser.close()
+    finally:
+        stop_server(server, thread)

@@ -72,6 +72,7 @@ Endpoints: `/` static client, `POST /auth/token` (password -> signed token), `/h
 | S | Screenshot | Browser-side PNG; if stopped shows message; on iPhone if opened in tab long-press/Share |
 | W | Fullscreen | Fullscreen API or pseudo-fullscreen fallback; does not rely on Esc |
 | P | Pause/Resume | P only (Space not used) |
+| Menu: Camera | Flip Front/Back | Defaults to back camera (`facingMode: environment`), switchable while running |
 | Esc | Close menu/cancel draw | |
 
 Hotkeys are ignored while typing in inputs. The Q disconnect confirmation uses a native modal dialog (blocks input while open).
