@@ -47,8 +47,23 @@ services:
       API_KEY: ${API_KEY:?Set API_KEY in your environment or .env (used by scripts via X-API-Key)}
       AUTH_PASSWORD: ${AUTH_PASSWORD:?Set AUTH_PASSWORD in your environment or .env (>=16 chars, browser login)}
       TOKEN_SECRET: ${TOKEN_SECRET:?Set TOKEN_SECRET in your environment or .env (>=16 chars, signs session tokens)}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       DEVICE: cpu
       IMGSZ: "480"
       MAX_SESSIONS: "4"
+      MAX_FRAME_BYTES: "2000000"
+      RATE_LIMIT_PER_MIN: "600"
+      MODEL_WEIGHTS: yolo11n.pt
     volumes:
       - ./models:/app/models
+      - ./logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://127.0.0.1:8000/health').raise_for_status()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
