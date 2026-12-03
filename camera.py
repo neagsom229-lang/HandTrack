@@ -21,6 +21,7 @@ import numpy as np
 from config import CameraConfig
 
 LOGGER = logging.getLogger(__name__)
+_LOW_FPS_SESSION_CACHE: dict[str, dict] = {}
 PROFILE_PATH = Path(__file__).resolve().parent / "camera_profile.json"
 
 
@@ -162,7 +163,7 @@ class Camera:
         deadline = time.monotonic() + 12.0
         for backend, code, width, height, fps in self._candidates:
             if time.monotonic() > deadline:
-                LOGGER.warning("Camera probe time budget reached; using modes found so far")
+                LOGGER.warning("Camera probe time budget reached; using modes found so far (probe incomplete)")
                 break
             key = (backend, code, width, height)
             if key in seen:
@@ -219,8 +220,12 @@ class Camera:
         height = int(profile.get("height", 0))
         fps = int(profile.get("fps", self.cfg.fps) or self.cfg.fps)
         self._configure(cap, code, width, height, fps, self.cfg.is_file)
+        requested_fourcc = code
+        readback_fourcc = fourcc_str(int(cap.get(cv2.CAP_PROP_FOURCC) or 0)).strip() or code
+        LOGGER.info("Camera configure: requested fourcc=%s readback fourcc=%s %dx%d", requested_fourcc, readback_fourcc, width, height)
         ok, measured = self._warmup_and_measure(cap)
         if not ok:
+            LOGGER.warning("Camera profile open failed warmup: requested fourcc=%s readback fourcc=%s measured=%.1f", requested_fourcc, readback_fourcc, measured)
             cap.release()
             return False
         self.cap = cap
@@ -241,7 +246,7 @@ class Camera:
         )
         if not self.cfg.is_file and (self.width < self.cfg.width or self.height < self.cfg.height):
             LOGGER.warning(
-                "Requested %dx%d but camera max is %dx%d (hardware limit) — using real values",
+                "Requested %dx%d but camera reported %dx%d for this mode (last probed/opened, not a full hardware max) - using real values",
                 self.cfg.width, self.cfg.height, self.width, self.height,
             )
         return True
@@ -282,7 +287,7 @@ class Camera:
             }
             self._save_profile(str(self._source), self.profile)
             if self.width < self.cfg.width or self.height < self.cfg.height:
-                LOGGER.warning("Camera max is %dx%d (hardware limit) — using real values",
+                LOGGER.warning("Camera reported %dx%d for this mode (last probed/opened, not a full hardware max) - using real values",
                                self.width, self.height)
             return True
         return False
@@ -308,23 +313,39 @@ class Camera:
 
         if not self.cfg.reprobe:
             cached = self._load_profile(str(self._source))
-            if cached is not None and float(cached.get("measured_fps", 0)) >= 10.0:
+            if cached is not None and float(cached.get("measured_fps", 0)) >= 20.0:
                 if self._open_profile(cached):
                     return True
-            elif cached is not None:
-                LOGGER.warning("Cached camera profile is too slow (%.1f FPS); ignoring",
-                               float(cached.get("measured_fps", 0)))
+            low = _LOW_FPS_SESSION_CACHE.get(str(self._source))
+            if low is not None and not self.cfg.reprobe:
+                LOGGER.warning("Low-FPS probe already seen this session for %s (%.1f FPS, %s); skipping reprobe. Use --reprobe to rescan.",
+                               self._source, float(low.get("measured_fps", 0)), low.get("fourcc"))
+                if self._open_profile(low):
+                    return True
+                if self._open_legacy():
+                    return True
+                raise CameraError(f"Could not open camera {self.cfg.source!r} using session-cached low-FPS profile or legacy fallback.")
         profile = self._probe()
-        if profile is not None and float(profile.get("measured_fps", 0)) >= 10.0:
+        if profile is not None:
+            new_fps = float(profile.get("measured_fps", 0))
             cached = self._load_profile(str(self._source))
             cached_fps = float(cached.get("measured_fps", 0)) if cached else 0.0
-            new_fps = float(profile.get("measured_fps", 0))
-            if cached is None or new_fps >= cached_fps or cached_fps < 10.0:
-                self._save_profile(str(self._source), profile)
+            if new_fps >= 20.0:
+                # Never overwrite a good profile with a slower one.
+                if cached is None or cached_fps < 20.0 or new_fps >= cached_fps:
+                    self._save_profile(str(self._source), profile)
+                else:
+                    LOGGER.info("Keeping cached camera profile (%.1f FPS) over slower probe (%.1f FPS)", cached_fps, new_fps)
+                if self._open_profile(profile):
+                    return True
+                LOGGER.warning("Probe selected %s %dx%d @ %.1f measured FPS but open_profile failed; falling back to legacy", profile.get("fourcc"), profile.get("width"), profile.get("height"), new_fps)
             else:
-                LOGGER.info("Keeping cached camera profile (%.1f FPS) over slower probe (%.1f FPS)", cached_fps, new_fps)
-            if self._open_profile(profile):
-                return True
+                # Session-only: do not disk-cache low-FPS results.
+                _LOW_FPS_SESSION_CACHE[str(self._source)] = profile
+                LOGGER.warning("Camera probe found no mode >=20 FPS (best %s %dx%d @ %.1f measured FPS). Session-only cache; use --reprobe to rescan.",
+                               profile.get("fourcc"), profile.get("width"), profile.get("height"), new_fps)
+                if self._open_profile(profile):
+                    return True
         if self._open_legacy():
             return True
         raise CameraError(
