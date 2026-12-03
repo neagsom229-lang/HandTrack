@@ -79,12 +79,8 @@ class Camera:
         if self.cfg.is_file:
             return [(None, self.cfg.fourcc, 0, 0, 0)]
         out: list[tuple[int | None, str, int, int, int]] = []
-        # Prefer MJPG first for live cameras, then YUY2 fallback.
-        preferred_codecs = ("MJPG", "YUY2")
-        if self.cfg.fourcc and self.cfg.fourcc.upper() not in preferred_codecs:
-            preferred_codecs = (self.cfg.fourcc.upper(),) + preferred_codecs
         for backend in _preferred_backends():
-            for code in dict.fromkeys(preferred_codecs):
+            for code in dict.fromkeys((self.cfg.fourcc, "MJPG", "YUY2")):
                 for width, height in ((self.cfg.width, self.cfg.height), (1280, 720), (640, 480)):
                     out.append((backend, code, width, height, self.cfg.fps))
         return out
@@ -235,9 +231,8 @@ class Camera:
         ok, frame = cap.read()
         self._pending = frame if ok and frame is not None else None
         LOGGER.info(
-            "Camera opened: %dx%d %s backend=%s fps=%.1f measured=%.1f (requested %dx%d)",
+            "Camera opened: %dx%d %s backend=%s fps=%.1f measured=%.1f",
             self.width, self.height, self.fourcc, backend, self.fps, measured,
-            self.cfg.width, self.cfg.height,
         )
         if not self.cfg.is_file and (self.width < self.cfg.width or self.height < self.cfg.height):
             LOGGER.warning(
@@ -315,13 +310,7 @@ class Camera:
                                float(cached.get("measured_fps", 0)))
         profile = self._probe()
         if profile is not None and float(profile.get("measured_fps", 0)) >= 10.0:
-            cached = self._load_profile(str(self._source))
-            cached_fps = float(cached.get("measured_fps", 0)) if cached else 0.0
-            new_fps = float(profile.get("measured_fps", 0))
-            if cached is None or new_fps >= cached_fps or cached_fps < 10.0:
-                self._save_profile(str(self._source), profile)
-            else:
-                LOGGER.info("Keeping cached camera profile (%.1f FPS) over slower probe (%.1f FPS)", cached_fps, new_fps)
+            self._save_profile(str(self._source), profile)
             if self._open_profile(profile):
                 return True
         if self._open_legacy():
