@@ -22,7 +22,7 @@ class FakeDetector:
     def __init__(self):
         self.cfg = type("Cfg", (), {"conf": 0.5, "iou": 0.5, "imgsz": 480})()
 
-    def track(self, frame):
+    def track(self, frame, *, conf=None, iou=None, imgsz=None, persist=True):
         h, w = frame.shape[:2]
         return [Detection((w * 0.2, h * 0.2, w * 0.4, h * 0.6), 0.9, 0, "person", 7)], 1.0
 
@@ -167,3 +167,22 @@ def test_nonfinite_rejected_before_use(service):
         ws.send_text('{"cmd":"set_line","line":[0.1,1e309,0.3,0.4]}')
         msg = ws.receive_json()
         assert msg.get("error") == "invalid_command"
+
+
+def test_client_ip_trusts_xff_only_from_trusted_proxy(monkeypatch):
+    from starlette.requests import Request
+    scope = {
+        "type": "http",
+        "client": ("203.0.113.9", 1234),
+        "headers": [(b"x-forwarded-for", b"198.51.100.7")],
+    }
+    req = Request(scope)
+    assert server_app.client_ip(req) == "203.0.113.9"
+
+    scope2 = {
+        "type": "http",
+        "client": ("127.0.0.1", 1234),
+        "headers": [(b"x-forwarded-for", b"198.51.100.7, 10.0.0.1")],
+    }
+    req2 = Request(scope2)
+    assert server_app.client_ip(req2) == "198.51.100.7"

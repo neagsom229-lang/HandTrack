@@ -199,38 +199,52 @@ class Detector:
             return self.cfg.iou
 
     # -- inference ------------------------------------------------------
-    def track(self, frame: np.ndarray) -> tuple[list[Detection], float]:
+    def track(
+        self,
+        frame: np.ndarray,
+        *,
+        conf: float | None = None,
+        iou: float | None = None,
+        imgsz: int | None = None,
+        persist: bool = True,
+    ) -> tuple[list[Detection], float]:
         """Detect+track one frame; returns (detections, latency_ms).
 
-        Empty detections are legal and return an empty list.  Box coordinates
-        are in ``frame`` space (Ultralytics rescales letterboxed boxes for us).
+        Per-call conf/iou/imgsz overrides do not mutate shared config, so
+        server sessions can be isolated. ``persist=False`` avoids sharing
+        Ultralytics tracker state across sessions.
         """
         if self.model is None:
             return [], 0.0
         with self._lock:
-            conf, iou = self.cfg.conf, self.cfg.iou
+            cfg_conf, cfg_iou, cfg_imgsz = self.cfg.conf, self.cfg.iou, self.cfg.imgsz
+            max_accuracy = self.cfg.max_accuracy
 
-        if self.cfg.max_accuracy:
+        call_conf = float(np.clip(cfg_conf if conf is None else conf, 0.01, 0.99))
+        call_iou = float(np.clip(cfg_iou if iou is None else iou, 0.01, 0.99))
+        if imgsz is not None:
+            call_imgsz = max(32, int(imgsz))
+        elif max_accuracy:
             if self.native_imgsz is None:
                 h, w = frame.shape[:2]
                 self.native_imgsz = int(math.ceil(max(h, w) / 32.0) * 32)
-            imgsz = self.native_imgsz
+            call_imgsz = self.native_imgsz
         else:
-            imgsz = self.cfg.imgsz
+            call_imgsz = int(cfg_imgsz)
 
         started = time.perf_counter()
         detections: list[Detection] = []
         try:
             results = self.model.track(
                 frame,
-                imgsz=imgsz,
-                conf=conf,
-                iou=iou,
+                imgsz=call_imgsz,
+                conf=call_conf,
+                iou=call_iou,
                 classes=self.class_ids,
                 device=self.device,
                 quantize=16 if self.fp16 else None,  # FP16 on CUDA (8.4+ API)
                 tracker=self.cfg.tracker,
-                persist=True,
+                persist=persist,
                 verbose=False,
             )
             for result in results:

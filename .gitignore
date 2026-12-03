@@ -13,3 +13,6 @@ blobs/
 index.json
 manifest.json
 oci-layout
+
+pytest_full*.txt
+
