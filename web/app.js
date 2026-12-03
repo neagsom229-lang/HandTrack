@@ -581,21 +581,46 @@
     return `retrolens-${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`;
   }
 
-  function saveScreenshot() {
-    if (!video.srcObject || !video.videoWidth) { ui.status.textContent = 'screenshot unavailable: camera stopped'; return; }
-    const w = video.videoWidth || overlay.width;
-    const h = video.videoHeight || overlay.height;
+  async function saveScreenshot() {
+    const testCanvas = window.__retrolens && window.__retrolens._testShotCanvas;
+    if (!testCanvas && (!video.srcObject || !video.videoWidth)) {
+      ui.status.textContent = 'screenshot unavailable: camera stopped';
+      return;
+    }
+    const w = testCanvas ? testCanvas.width : (video.videoWidth || overlay.width);
+    const h = testCanvas ? testCanvas.height : (video.videoHeight || overlay.height);
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
     const cx = c.getContext('2d');
-    cx.drawImage(video, 0, 0, w, h);
-    // draw overlay at same resolution
-    cx.drawImage(overlay, 0, 0, w, h);
-    const a = document.createElement('a');
-    a.download = screenshotName();
-    a.href = c.toDataURL('image/png');
-    a.click();
-    ui.status.textContent = 'screenshot saved (iPhone: if opened in tab, long-press/Share)';
+    if (testCanvas) {
+      cx.drawImage(testCanvas, 0, 0, w, h);
+    } else {
+      cx.drawImage(video, 0, 0, w, h);
+      cx.drawImage(overlay, 0, 0, w, h); // overlay at same resolution
+    }
+    const name = screenshotName();
+    c.toBlob(async (blob) => {
+      if (!blob) { ui.status.textContent = 'screenshot failed'; return; }
+      const file = new File([blob], name, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+        try {
+          await navigator.share({ files: [file], title: 'Retrolens screenshot' });
+          ui.status.textContent = 'screenshot shared/saved';
+          return;
+        } catch (e) {
+          // user cancelled or share failed - fall through to download
+        }
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.download = name;
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      ui.status.textContent = 'screenshot saved (iPhone: if opened in tab, long-press/Share)';
+    }, 'image/png');
   }
 
   let pseudoFullscreen = false;

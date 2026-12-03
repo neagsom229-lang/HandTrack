@@ -557,3 +557,56 @@ def test_browser_phase4_hotkeys_and_typing_guard():
             browser.close()
     finally:
         stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_phase4_screenshot_large_noisy_png_valid(tmp_path):
+    """Screenshot download of noisy 1280x720 frame >2MB is a valid PNG."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            page.evaluate("""() => {
+              const w=1280,h=720;
+              const c=document.createElement('canvas'); c.width=w; c.height=h;
+              const ctx=c.getContext('2d');
+              const img=ctx.createImageData(w,h);
+              let seed = 0x9e3779b9;
+              const buf = new Uint32Array(img.data.buffer);
+              for (let i=0;i<buf.length;i++){
+                // xorshift32 - good randomness, hard for PNG to compress
+                seed = (seed ^ (seed << 13)) >>> 0;
+                seed = (seed ^ (seed >>> 17)) >>> 0;
+                seed = (seed ^ (seed << 5)) >>> 0;
+                buf[i] = (seed | 0xff000000) >>> 0; // keep alpha 255
+              }
+              ctx.putImageData(img,0,0);
+              window.__retrolens._testShotCanvas = c;
+            }""")
+            hook_ok = page.evaluate("!!(window.__retrolens._testShotCanvas && window.__retrolens._testShotCanvas.width===1280)")
+            assert hook_ok
+
+            with page.expect_download(timeout=15000) as dl_info:
+                page.keyboard.press("s")
+            dl = dl_info.value
+            out = tmp_path / dl.suggested_filename
+            dl.save_as(str(out))
+            assert out.exists()
+            data = out.read_bytes()
+            assert data[:8] == b"\x89PNG\r\n\x1a\n"
+            import cv2
+            img = cv2.imread(str(out), cv2.IMREAD_UNCHANGED)
+            assert img is not None, "cv2 could not decode PNG"
+            assert img.shape[1] == 1280 and img.shape[0] == 720, f"shape={img.shape}"
+            assert len(data) > 2 * 1024 * 1024, f"expected >2MB, got {len(data)} shape={img.shape}"
+
+            browser.close()
+    finally:
+        stop_server(server, thread)
