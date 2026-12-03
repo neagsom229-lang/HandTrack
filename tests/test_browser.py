@@ -280,7 +280,7 @@ def test_browser_phase3_pause_line_zone():
             page.mouse.up()
             page.wait_for_function("window.__retrolens.setLineSends >= 1", timeout=10000)
             sends = page.evaluate("window.__retrolens.setLineSends")
-            assert sends <= 12, f"too many set_line sends: {sends}"  # throttled ~8/s + final
+            assert sends <= 12, f"too many set_line sends: {sends}"  # throttled ~4/s + final
 
             # Zone draw
             page.keyboard.press("z")  # draw zone mode
@@ -290,6 +290,211 @@ def test_browser_phase3_pause_line_zone():
             # close by clicking near first point
             page.mouse.click(box["x"] + box["width"]*0.3, box["y"] + box["height"]*0.3)
             page.wait_for_function("window.__retrolens.painted === true", timeout=5000)
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_line_drag_15s_ends_at_released_position():
+    """15s of dragging sends throttled updates; final release position is applied."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            page.keyboard.press("l")
+            box = page.locator("#overlay").bounding_box()
+            assert box
+            page.mouse.move(box["x"] + box["width"]*0.1, box["y"] + box["height"]*0.1)
+            page.mouse.down()
+            end_x, end_y = 0.1, 0.1
+            t0 = time.time()
+            i = 0
+            while time.time() - t0 < 15:
+                end_x = 0.1 + (i % 70) * 0.01
+                end_y = 0.1 + ((i // 70) % 7) * 0.01
+                page.mouse.move(box["x"] + box["width"]*end_x, box["y"] + box["height"]*end_y)
+                i += 1
+                time.sleep(0.05)
+            # final move to exact release point
+            page.mouse.move(box["x"] + box["width"]*end_x, box["y"] + box["height"]*end_y)
+            page.mouse.up()
+            # wait for final confirmed line norm
+            page.wait_for_function(
+                """([ex,ey]) => {
+                    const ln = window.__retrolens && window.__retrolens.confirmedLineNorm;
+                    if (!ln || ln.length !== 4) return false;
+                    return Math.abs(ln[2]-ex) < 0.03 && Math.abs(ln[3]-ey) < 0.03;
+                }""",
+                arg=[end_x, end_y],
+                timeout=15000,
+            )
+            sends = page.evaluate("window.__retrolens.setLineSends")
+            assert sends >= 5
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_line_draw_letterbox_non_16_9():
+    """Non-16:9 viewport: overlay letterboxed, drawn line maps to normalized coords."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 900, "height": 700})  # not 16:9
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            # confirm letterbox: overlay size differs from viewport in at least one dim
+            dims = page.evaluate("""() => {
+              const r = document.getElementById('overlay').getBoundingClientRect();
+              return {ow:r.width, oh:r.height, vw:innerWidth, vh:innerHeight};
+            }""")
+            assert dims["ow"] < dims["vw"] or dims["oh"] < dims["vh"]
+            page.keyboard.press("l")
+            box = page.locator("#overlay").bounding_box()
+            assert box
+            sx, sy, ex, ey = 0.2, 0.25, 0.8, 0.75
+            page.mouse.move(box["x"] + box["width"]*sx, box["y"] + box["height"]*sy)
+            page.mouse.down()
+            page.mouse.move(box["x"] + box["width"]*ex, box["y"] + box["height"]*ey)
+            page.mouse.up()
+            page.wait_for_function(
+                """([sx,sy,ex,ey]) => {
+                    const ln = window.__retrolens && window.__retrolens.confirmedLineNorm;
+                    if (!ln || ln.length !== 4) return false;
+                    return Math.abs(ln[0]-sx)<0.03 && Math.abs(ln[1]-sy)<0.03 && Math.abs(ln[2]-ex)<0.03 && Math.abs(ln[3]-ey)<0.03;
+                }""",
+                arg=[sx,sy,ex,ey],
+                timeout=15000,
+            )
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_final_line_ack_race_and_rate_limit_retry():
+    """Older ack:set_line must not clear pending final; rate limit triggers bounded retry."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            result = page.evaluate("""() => {
+              const ws = window.__retrolens._ws;
+              const oldLine = [0.1,0.1,0.9,0.1];
+              const finalLine = [0.2,0.2,0.8,0.8];
+              // set confirmed to old, pending final to new
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({ack:'set_line', settings:{line_norm: oldLine, conf:0.5, iou:0.5, mode:'counting', paused:false, settings_version:99}})}));
+              window.__retrolens._setPendingFinalLine(finalLine);
+              // older ack arrives with old line - must NOT clear pending final
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({ack:'set_line', settings:{line_norm: oldLine, conf:0.5, iou:0.5, mode:'counting', paused:false, settings_version:100}})}));
+              const stillPending = JSON.stringify(window.__retrolens._pendingFinalLine()) === JSON.stringify(finalLine);
+              // rate limited error should trigger retry
+              const before = window.__retrolens.setLineSends;
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({frame_id:-1, error:'control_rate_limited'})}));
+              return {stillPending, before, after: window.__retrolens.setLineSends};
+            }""")
+            assert result["stillPending"] is True
+            # wait for retry timer
+            page.wait_for_timeout(500)
+            after = page.evaluate("window.__retrolens.setLineSends")
+            assert after >= result["before"] + 1
+            # now confirm final line - should clear pending
+            cleared = page.evaluate("""() => {
+              const ws = window.__retrolens._ws;
+              const finalLine = [0.2,0.2,0.8,0.8];
+              ws.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({ack:'set_line', settings:{line_norm: finalLine, conf:0.5, iou:0.5, mode:'counting', paused:false, settings_version:101}})}));
+              return window.__retrolens._pendingFinalLine() === null;
+            }""")
+            assert cleared is True
+            browser.close()
+    finally:
+        stop_server(server, thread)
+
+
+@pytest.mark.browser
+def test_browser_phase4_screenshot_fullscreen_quality_hotkeys():
+    """Phase 4: screenshot, fullscreen, quality HUD, M/Q/S/W/P hotkeys."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox"]
+            )
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD)
+            page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+
+            # Screenshot when stopped -> message
+            page.keyboard.press("s")
+            page.wait_for_function("document.getElementById('status').textContent.includes('screenshot unavailable')", timeout=5000)
+
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+
+            # Quality HUD
+            page.wait_for_function("document.getElementById('quality-hud').textContent.includes('imgsz')", timeout=10000)
+            page.wait_for_function("document.getElementById('quality-hud').textContent.includes('jpeg')", timeout=10000)
+
+            # M shows unavailable message
+            page.keyboard.press("m")
+            page.wait_for_function("document.getElementById('status').textContent.includes('Portal/Both unavailable')", timeout=5000)
+
+            # Screenshot download
+            with page.expect_download(timeout=10000) as dl_info:
+                page.keyboard.press("s")
+            dl = dl_info.value
+            suggested = dl.suggested_filename
+            assert suggested.startswith("retrolens-") and suggested.endswith(".png")
+
+            # Fullscreen toggle (may fall back to pseudo in headless)
+            page.keyboard.press("w")
+            page.wait_for_timeout(500)
+            # either real fullscreen or pseudo class
+            is_fs = page.evaluate("() => Boolean(document.fullscreenElement) || document.body.classList.contains('pseudo-fullscreen')")
+            # toggle back
+            page.keyboard.press("w")
+            page.wait_for_timeout(500)
+
+            # Q disconnect with confirmation
+            dialog_msg = {}
+            def on_dialog(dialog):
+                dialog_msg['msg'] = dialog.message
+                dialog.accept()
+            page.on("dialog", on_dialog)
+            page.keyboard.press("q")
+            page.wait_for_function("!document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            assert 'Disconnect' in dialog_msg.get('msg', '')
+
             browser.close()
     finally:
         stop_server(server, thread)

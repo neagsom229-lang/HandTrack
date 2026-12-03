@@ -87,3 +87,6 @@ button:disabled { opacity:.45; cursor:not-allowed; }
   .menu { width: calc(100vw - 16px); right:8px; top:8px; max-height:calc(100vh - 16px); }
   .hint-bar { bottom:76px; font-size:10px; }
 }
+
+body.pseudo-fullscreen { position: fixed; inset: 0; width: 100vw; height: 100vh; overflow: hidden; background: #000; }
+body.pseudo-fullscreen #menu-btn, body.pseudo-fullscreen .controls { z-index: 40; }

@@ -23,6 +23,7 @@
     <div id="classes"></div>
     <div class="line" id="line-counts">LINE  IN 0  OUT 0</div>
     <div class="line" id="zone-counts">ZONE  IN 0  OUT 0</div>
+    <div class="sub" id="quality-hud">WEB Q: imgsz 480 ? infer 0 ms ? jpeg 0 KB ? fps 0</div>
     <div class="sub" id="mode-state">MODE <b id="mode-label">COUNTING</b> ? <b id="state-label">IDLE</b></div>
   </section>
 
@@ -87,10 +88,10 @@
       <div class="group-title">View</div>
       <div class="menu-row">
         <button class="menu-action" data-action="filter_next" disabled title="Portal phase">Next filter</button>
-        <button class="menu-action" data-action="screenshot" disabled title="Phase 6">Screenshot</button>
+        <button class="menu-action" data-action="screenshot">Screenshot</button>
       </div>
       <div class="menu-row">
-        <button class="menu-action" data-action="fullscreen" disabled title="Phase 6">Fullscreen</button>
+        <button class="menu-action" data-action="fullscreen">Fullscreen</button>
         <button class="menu-action" data-action="disconnect">Disconnect / Stop session</button>
       </div>
     </div>
@@ -104,7 +105,7 @@
     <button id="conf-up">Conf +</button>
   </div>
 
-  <div class="hint-bar hidden" id="hint-bar">Tab menu ? H hints ? M mode ? R reset ? +/- conf ? [/] IoU ? L line ? Z zone ? S save ? W fullscreen</div>
+  <div class="hint-bar hidden" id="hint-bar">Tab menu ? H hints ? Q disconnect ? M mode ? R reset ? +/- conf ? [/] IoU ? L line ? Z zone ? S screenshot ? W fullscreen ? P pause</div>
 
   <script src="/static/app.js"></script>
 </body>
