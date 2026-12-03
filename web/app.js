@@ -25,6 +25,13 @@
     login: document.getElementById('login'),
     password: document.getElementById('password'),
     loginBtn: document.getElementById('login-btn'),
+    menuBtn: document.getElementById('menu-btn'),
+    menu: document.getElementById('menu'),
+    menuClose: document.getElementById('menu-close'),
+    hintBar: document.getElementById('hint-bar'),
+    modeLabel: document.getElementById('mode-label'),
+    stateLabel: document.getElementById('state-label'),
+    detectValues: document.getElementById('detect-values'),
   };
 
   const TARGET_FPS = 12;
@@ -47,6 +54,10 @@
   let line = [0.15, 0.5, 0.85, 0.5];
   let dragging = -1;
   let boxes = [];
+  let showHints = false;
+  let confirmed = { conf: 0.5, iou: 0.5, mode: 'counting', paused: false, settings_version: 0, portal_available: false };
+  let pendingSettingsTimer = null;
+  let pendingPatch = {};
 
   const colors = {
     person: '#4d9fff', car: '#ffb24d', bottle: '#54d6a0',
@@ -75,6 +86,67 @@
     ui.camera.textContent = cameraSize;
   }
 
+  function isTypingTarget(el) {
+    if (!el) return false;
+    const tag = (el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+  }
+
+  function setMenu(open) {
+    ui.menu.classList.toggle('hidden', !open);
+    ui.menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function toggleMenu() { setMenu(ui.menu.classList.contains('hidden')); }
+
+  function setHints(next) {
+    showHints = next;
+    ui.hintBar.classList.toggle('hidden', !showHints);
+  }
+
+  function toggleHints() { setHints(!showHints); }
+
+  function applyConfirmedSettings(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    confirmed = { ...confirmed, ...settings };
+    ui.detectValues.textContent = `Conf ${Number(confirmed.conf).toFixed(2)} ? IoU ${Number(confirmed.iou).toFixed(2)}`;
+    ui.modeLabel.textContent = String(confirmed.mode || 'counting').toUpperCase();
+  }
+
+  function updateDetectValues() {
+    ui.detectValues.textContent = `Conf ${Number(confirmed.conf).toFixed(2)} ? IoU ${Number(confirmed.iou).toFixed(2)}`;
+  }
+
+  function setStateLabel(text) { ui.stateLabel.textContent = text; }
+
+  function stopSession(opts = {}) {
+    const disconnect = Boolean(opts.disconnect);
+    running = false;
+    clearInterval(captureTimer);
+    clearTimeout(reconnectTimer);
+    inFlight = false;
+    if (ws) {
+      try { ws.close(); } catch (_) {}
+    }
+    ws = null;
+    const stream = video.srcObject;
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    video.srcObject = null;
+    ui.start.disabled = !token;
+    ui.stop.disabled = true;
+    ui.dot.classList.remove('on');
+    if (disconnect) {
+      token = null;
+      ui.login.classList.remove('hidden');
+      ui.status.textContent = 'disconnected';
+      setStateLabel('IDLE');
+      ui.start.disabled = true;
+    } else {
+      ui.status.textContent = 'stopped';
+      setStateLabel('STOPPED');
+    }
+  }
+
   function connect() {
     if (!running || !token) return;
     clearTimeout(reconnectTimer);
@@ -91,6 +163,9 @@
       ui.status.textContent = 'connected';
       ui.dot.classList.add('on');
       console.log('[retrolens] ws open');
+      // Resend last confirmed settings after (re)connect. Server is authoritative.
+      sendControl({ cmd: 'get_state' });
+      sendControl({ cmd: 'set', settings: { conf: confirmed.conf, iou: confirmed.iou, mode: confirmed.mode, paused: confirmed.paused } });
     };
     ws.onmessage = (event) => {
       let msg;
@@ -104,6 +179,12 @@
         ui.status.textContent = 'connected';
         ui.dot.classList.add('on');
       }
+
+      if (msg.settings) applyConfirmedSettings(msg.settings);
+      if (msg.type === 'state' || (msg.ack && !('boxes' in msg))) {
+        return;
+      }
+
       const sent = sentAt.get(msg.frame_id);
       if (sent !== undefined) {
         lastLatency = Math.round(performance.now() - sent);
@@ -137,7 +218,7 @@
         reconnectTimer = setTimeout(connect, backoff);
         backoff = Math.min(10000, backoff * 2);
       } else {
-        ui.status.textContent = `ws closed ${event.code}${reason}`;
+        ui.status.textContent = ui.status.textContent === 'disconnected' ? 'disconnected' : 'stopped';
       }
     };
     ws.onerror = (event) => {
@@ -294,6 +375,7 @@
       running = true;
       ui.start.disabled = true;
       ui.stop.disabled = false;
+      setStateLabel('COUNTING');
       connect();
       clearInterval(captureTimer);
       captureTimer = setInterval(capture, Math.round(1000 / TARGET_FPS));
@@ -303,18 +385,7 @@
     }
   });
 
-  ui.stop.addEventListener('click', () => {
-    running = false;
-    clearInterval(captureTimer);
-    if (ws) ws.close();
-    const stream = video.srcObject;
-    if (stream) stream.getTracks().forEach((track) => track.stop());
-    video.srcObject = null;
-    ui.start.disabled = false;
-    ui.stop.disabled = true;
-    ui.status.textContent = 'stopped';
-    ui.dot.classList.remove('on');
-  });
+  ui.stop.addEventListener('click', () => stopSession({ disconnect: false }));
 
   ui.loginBtn.addEventListener('click', async () => {
     ui.status.textContent = 'logging in';
@@ -332,15 +403,73 @@
       ui.password.value = '';
       ui.login.classList.add('hidden');
       ui.status.textContent = token ? 'authenticated' : 'disconnected';
+      ui.start.disabled = !token;
+      if (token) setStateLabel('READY');
       if (running) connect();
     } catch (err) {
       ui.status.textContent = 'login failed';
     }
   });
 
-  ui.reset.addEventListener('click', () => sendControl({ cmd: 'reset' }));
-  ui.confDown.addEventListener('click', () => sendControl({ cmd: 'conf_down' }));
-  ui.confUp.addEventListener('click', () => sendControl({ cmd: 'conf_up' }));
+  function scheduleSettingsPatch(patch) {
+    pendingPatch = { ...pendingPatch, ...patch };
+    clearTimeout(pendingSettingsTimer);
+    pendingSettingsTimer = setTimeout(() => {
+      const toSend = { ...pendingPatch };
+      pendingPatch = {};
+      sendControl({ cmd: 'set', settings: toSend });
+    }, 150);
+  }
+
+  function nudgeSetting(key, delta) {
+    // No local guessing in UI: compute target from last confirmed + any pending delta, send debounced.
+    const base = Number((pendingPatch[key] ?? confirmed[key]) ?? 0.5);
+    const next = Math.max(0.01, Math.min(0.99, +(base + delta).toFixed(2)));
+    scheduleSettingsPatch({ [key]: next });
+  }
+
+  function handleAction(action) {
+    if (action === 'reset') { sendControl({ cmd: 'reset' }); return; }
+    if (action === 'conf_down') { nudgeSetting('conf', -0.05); return; }
+    if (action === 'conf_up') { nudgeSetting('conf', 0.05); return; }
+    if (action === 'iou_down') { nudgeSetting('iou', -0.05); return; }
+    if (action === 'iou_up') { nudgeSetting('iou', 0.05); return; }
+    if (action === 'disconnect') { stopSession({ disconnect: true }); setMenu(false); return; }
+    if (action === 'mode_counting') { sendControl({ cmd: 'set', settings: { mode: 'counting' } }); return; }
+    console.info('[retrolens] action not implemented yet', action);
+  }
+
+  ui.reset.addEventListener('click', () => handleAction('reset'));
+  ui.confDown.addEventListener('click', () => handleAction('conf_down'));
+  ui.confUp.addEventListener('click', () => handleAction('conf_up'));
+  ui.menuBtn.addEventListener('click', toggleMenu);
+  ui.menuClose.addEventListener('click', () => setMenu(false));
+  ui.menu.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-action]');
+    if (!btn || btn.disabled) return;
+    handleAction(btn.dataset.action);
+  });
+
+  addEventListener('keydown', (event) => {
+    if (isTypingTarget(event.target)) return;
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      toggleMenu();
+      return;
+    }
+    const k = (event.key || "").toLowerCase();
+    if (k === 'h') { toggleHints(); return; }
+    if (k === 'm') { handleAction('mode_counting'); return; }
+    if (k === 'r') { handleAction('reset'); return; }
+    if (k === '+' || k === '=') { handleAction('conf_up'); return; }
+    if (k === '-' || k === '_') { handleAction('conf_down'); return; }
+    if (k === '[' || k === '{') { handleAction('iou_down'); return; }
+    if (k === ']' || k === '}') { handleAction('iou_up'); return; }
+    if (k === 'escape' || event.key === 'Escape') { setMenu(false); return; }
+    // L Z S W F are later phases.
+  });
+
   addEventListener('resize', fit);
+  updateDetectValues();
   fit();
 })();

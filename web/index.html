@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Retrolens — Live Counting</title>
+  <title>Retrolens ? Live Counting</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -22,21 +22,81 @@
     <div class="sub">Total unique <b id="person-total">0</b></div>
     <div id="classes"></div>
     <div class="line" id="line-counts">LINE  IN 0  OUT 0</div>
+    <div class="sub" id="mode-state">MODE <b id="mode-label">COUNTING</b> ? <b id="state-label">IDLE</b></div>
   </section>
 
   <div class="pill" id="pill">
     <i id="dot"></i><span id="status">disconnected</span>
-    <span id="fps">0 fps</span><span id="latency">0 ms</span><span id="camera">--</span>
+    <span id="fps">0 fps</span><span id="latency">0 ms</span><span id="camera">0x0</span>
   </div>
 
+  <button id="menu-btn" class="menu-btn" aria-label="Open menu" aria-expanded="false">Menu</button>
+
+  <aside class="menu hidden" id="menu" aria-label="Controls menu">
+    <div class="menu-head">
+      <div>
+        <div class="menu-title">RETROLENS</div>
+        <div class="menu-sub">Live controls</div>
+      </div>
+      <button id="menu-close" class="menu-close">Close</button>
+    </div>
+
+    <div class="menu-group">
+      <div class="group-title">Mode</div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="mode_counting">Counting</button>
+        <button class="menu-action" data-action="mode_portal" disabled title="Portal unavailable on web server">Portal</button>
+        <button class="menu-action" data-action="mode_both" disabled title="Portal unavailable on web server">Both</button>
+      </div>
+    </div>
+
+    <div class="menu-group">
+      <div class="group-title">Detection</div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="conf_down">Confidence -</button>
+        <button class="menu-action" data-action="conf_up">Confidence +</button>
+      </div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="iou_down">IoU -</button>
+        <button class="menu-action" data-action="iou_up">IoU +</button>
+      </div>
+      <div class="menu-value" id="detect-values">Conf 0.50 ? IoU 0.50</div>
+    </div>
+
+    <div class="menu-group">
+      <div class="group-title">Counting</div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="draw_line" disabled title="Phase 4">Draw line</button>
+        <button class="menu-action" data-action="draw_zone" disabled title="Phase 4">Draw zone</button>
+      </div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="reset">Reset counts</button>
+        <button class="menu-action" data-action="pause" disabled title="Phase 5">Pause / Resume</button>
+      </div>
+    </div>
+
+    <div class="menu-group">
+      <div class="group-title">View</div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="filter_next" disabled title="Portal phase">Next filter</button>
+        <button class="menu-action" data-action="screenshot" disabled title="Phase 6">Screenshot</button>
+      </div>
+      <div class="menu-row">
+        <button class="menu-action" data-action="fullscreen" disabled title="Phase 6">Fullscreen</button>
+        <button class="menu-action" data-action="disconnect">Disconnect / Stop session</button>
+      </div>
+    </div>
+  </aside>
+
   <div class="controls">
-    <button id="start">Start</button>
+    <button id="start" disabled>Start</button>
     <button id="stop" disabled>Stop</button>
     <button id="reset">Reset counts</button>
-    <button id="conf-down">Confidence -</button>
-    <button id="conf-up">Confidence +</button>
-    <span class="hint">Drag the red line ends to move the count line</span>
+    <button id="conf-down">Conf -</button>
+    <button id="conf-up">Conf +</button>
   </div>
+
+  <div class="hint-bar hidden" id="hint-bar">Tab menu ? H hints ? M mode ? R reset ? +/- conf ? [/] IoU ? L line ? Z zone ? S save ? W fullscreen</div>
 
   <script src="/static/app.js"></script>
 </body>

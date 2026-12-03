@@ -29,4 +29,6 @@ RUN useradd --create-home --uid 10001 retrolens \
 USER retrolens
 
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn server.app:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --proxy-headers --forwarded-allow-ips=*"]
+RUN pip install --no-cache-dir scipy>=1.10
+
+CMD ["sh", "-c", "uvicorn server.app:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --proxy-headers --forwarded-allow-ips=* --ws-max-size 4194304"]

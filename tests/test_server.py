@@ -30,7 +30,7 @@ class FakeDetector:
     def __init__(self) -> None:
         self.cfg = SimpleNamespace(conf=0.5, iou=0.5, imgsz=480)
 
-    def track(self, frame: np.ndarray):
+    def track(self, frame: np.ndarray, *, conf=None, iou=None, imgsz=None, persist=True):
         height, width = frame.shape[:2]
         return [Detection(
             xyxy=(width * 0.2, height * 0.2, width * 0.4, height * 0.6),

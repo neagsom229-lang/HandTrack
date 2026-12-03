@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import secrets
 import subprocess
@@ -19,7 +20,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,20 @@ class Settings:
         return CountingConfig(min_hits=self.min_hits)
 
 
+def default_session_settings() -> dict[str, Any]:
+    return {
+        "mode": "counting",
+        "conf": float(getattr(settings, "conf", 0.5)),
+        "iou": float(getattr(settings, "iou", 0.5)),
+        "paused": False,
+        "filter": "MONO",
+        "quality": f"1/1 @ {int(getattr(settings, 'imgsz', 480))}",
+        "imgsz": int(getattr(settings, "imgsz", 480)),
+        "settings_version": 0,
+        "portal_available": False,
+    }
+
+
 @dataclass
 class Session:
     """One browser connection: inbox, tracker, counters and auth state."""
@@ -90,6 +105,8 @@ class Session:
     last_frame_id: int = 0
     frame_size: tuple[int, int] = (0, 0)
     closed: bool = False
+    control_times: deque[float] = field(default_factory=deque)
+    settings: dict[str, Any] = field(default_factory=default_session_settings)
 
 
 class Metrics:
@@ -181,6 +198,11 @@ def decode_frame(data: bytes) -> np.ndarray | None:
     return frame if frame is not None and frame.size else None
 
 
+def session_settings_snapshot(session: Session) -> dict[str, Any]:
+    with session.lock:
+        return dict(session.settings)
+
+
 def build_payload(
     session: Session, frame_id: int, frame: np.ndarray, detections: list[Detection],
     infer_ms: float, queue_wait_ms: float,
@@ -188,18 +210,22 @@ def build_payload(
     """Build the JSON response with normalised boxes and counts."""
     height, width = frame.shape[:2]
     with session.lock:
-        objects = session.tracker.update(detections, frame.shape, frame_id)
+        # Ignore upstream tracker IDs on server: persist=False resets them per frame.
+        # Session ByteTracker assigns stable per-session IDs via centroid association.
+        tracking_detections = [replace(d, track_id=None) for d in detections]
+        objects = session.tracker.update(tracking_detections, frame.shape, frame_id)
         snapshot = session.counter.update(
             objects, frame_id,
             datetime.now().astimezone().isoformat(timespec="milliseconds"),
             time.monotonic(),
         )
         session.frame_size = (width, height)
+        settings = dict(session.settings)
     boxes = []
-    for detection in detections:
+    for detection, obj in zip(detections, objects):
         x1, y1, x2, y2 = detection.xyxy
         boxes.append({
-            "id": detection.track_id if detection.track_id is not None else -1,
+            "id": int(obj.track_id),
             "cls": detection.class_name,
             "conf": round(float(detection.confidence), 4),
             "xyxy_normalized": [
@@ -220,6 +246,8 @@ def build_payload(
         },
         "infer_ms": round(float(infer_ms), 2),
         "queue_wait_ms": round(float(queue_wait_ms), 2),
+        "settings_version": int(settings.get("settings_version", 0)),
+        "settings": settings,
     }
 
 
@@ -370,16 +398,31 @@ async def http_metrics() -> JSONResponse:
     return JSONResponse(data)
 
 
+TRUSTED_PROXY_IPS = {
+    ip.strip() for ip in os.getenv("TRUSTED_PROXY_IPS", "127.0.0.1,::1,localhost").split(",") if ip.strip()
+}
+
+
+def _is_trusted_proxy(peer: str) -> bool:
+    # Trust only explicitly configured proxies (default: loopback/ngrok local agent).
+    return peer in TRUSTED_PROXY_IPS
+
+
 def client_ip(scope) -> str:
-    """Best-effort client IP, honoring X-Forwarded-For behind proxies/ngrok."""
+    """Client IP, trusting XFF only from trusted proxies (local ngrok/loopback)."""
+    client = getattr(scope, "client", None)
+    peer = client.host if client else ""
     headers = getattr(scope, "headers", None)
     forwarded = headers.get("x-forwarded-for") if headers else None
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
-    client = getattr(scope, "client", None)
-    return client.host if client else "unknown"
+    if forwarded and _is_trusted_proxy(peer):
+        # Walk right-to-left; ignore entries that are trusted proxies (proxy-added chain).
+        ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
+        for ip in reversed(ips):
+            if not _is_trusted_proxy(ip):
+                return ip
+        # All entries trusted: don't trust client-written leftmost; use direct peer.
+        return peer or "unknown"
+    return peer or "unknown"
 
 
 def rate_limited(ip: str, hits: dict[str, deque[float]]) -> bool:
@@ -417,7 +460,20 @@ async def inference_worker(application: FastAPI) -> None:
             await send_error(session, frame_id, "invalid_frame")
             continue
         try:
-            detections, latency = await loop.run_in_executor(infer_pool, detector.track, frame)
+            settings_snap = session_settings_snapshot(session)
+            if settings_snap.get("paused"):
+                payload = await loop.run_in_executor(
+                    decode_pool, build_payload, session, frame_id, frame, [], 0.0, wait_ms
+                )
+                await session.websocket.send_json(payload)
+                session.last_frame_id = frame_id
+                continue
+            detections, latency = await loop.run_in_executor(
+                infer_pool,
+                lambda f=frame, c=settings_snap["conf"], i=settings_snap["iou"], s=settings_snap["imgsz"]: detector.track(
+                    f, conf=c, iou=i, imgsz=s, persist=False
+                ),
+            )
             payload = await loop.run_in_executor(
                 decode_pool, build_payload, session, frame_id, frame, detections, latency, wait_ms
             )
@@ -440,17 +496,98 @@ async def send_error(session: Session, frame_id: int, code: str) -> None:
         session.closed = True
 
 
+MAX_CONTROL_BYTES = 4096
+
+
+def _reject_nonfinite(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, (list, tuple)):
+        return any(_reject_nonfinite(v) for v in value)
+    if isinstance(value, dict):
+        return any(_reject_nonfinite(k) or _reject_nonfinite(v) for k, v in value.items())
+    return False
+
+
+def _valid_normalized_line(coords: Any) -> bool:
+    return (
+        isinstance(coords, list)
+        and len(coords) == 4
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in coords)
+        and all(0.0 <= float(v) <= 1.0 for v in coords)
+    )
+
+
+def _control_rate_limited(session: Session, limit: int = 60, window_s: float = 10.0) -> bool:
+    now = time.monotonic()
+    q = session.control_times
+    while q and now - q[0] > window_s:
+        q.popleft()
+    if len(q) >= limit:
+        return True
+    q.append(now)
+    return False
+
+
+def _bump_settings_version(session: Session) -> None:
+    session.settings["settings_version"] = int(session.settings.get("settings_version", 0)) + 1
+
+
+def _apply_settings_patch(session: Session, patch: Any) -> tuple[bool, str | None]:
+    if not isinstance(patch, dict):
+        return False, "invalid_setting"
+    with session.lock:
+        for key, value in patch.items():
+            if key == "conf":
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(float(value)):
+                    return False, "invalid_setting"
+                session.settings["conf"] = float(np.clip(float(value), 0.01, 0.99))
+            elif key == "iou":
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(float(value)):
+                    return False, "invalid_setting"
+                session.settings["iou"] = float(np.clip(float(value), 0.01, 0.99))
+            elif key == "mode":
+                if value not in {"counting", "portal", "both"}:
+                    return False, "invalid_setting"
+                if value != "counting" and not session.settings.get("portal_available"):
+                    return False, "portal_unavailable"
+                session.settings["mode"] = value
+            elif key == "paused":
+                if not isinstance(value, bool):
+                    return False, "invalid_setting"
+                session.settings["paused"] = value
+            elif key == "imgsz":
+                if not isinstance(value, int) or isinstance(value, bool) or value not in {360, 480, 640}:
+                    return False, "invalid_setting"
+                session.settings["imgsz"] = value
+                session.settings["quality"] = f"1/1 @ {value}"
+            else:
+                return False, "unknown_setting"
+        _bump_settings_version(session)
+    return True, None
+
+
 async def handle_control(session: Session, text: str) -> bool:
     """Apply a JSON control message. Returns True when authenticated."""
+    if len(text.encode("utf-8", errors="ignore")) > MAX_CONTROL_BYTES:
+        await send_error(session, -1, "message_too_large")
+        return session.authenticated
+    if _control_rate_limited(session):
+        await send_error(session, -1, "control_rate_limited")
+        return session.authenticated
     try:
         command = json.loads(text)
     except ValueError:
         await send_error(session, -1, "invalid_command")
         return session.authenticated
+    if not isinstance(command, dict) or _reject_nonfinite(command):
+        await send_error(session, -1, "invalid_command")
+        return session.authenticated
+
     if command.get("cmd") == "auth":
         if tokens.validate(command.get("token")):
             session.authenticated = True
-            await session.websocket.send_json({"ack": "auth"})
+            await session.websocket.send_json({"ack": "auth", "settings": session_settings_snapshot(session)})
         else:
             await session.websocket.close(code=4401, reason="invalid token")
         return session.authenticated
@@ -459,10 +596,13 @@ async def handle_control(session: Session, text: str) -> bool:
         return False
 
     action = command.get("cmd")
-    detector: Detector | None = app.state.detector
+    if not isinstance(action, str) or not action:
+        await send_error(session, -1, "invalid_command")
+        return True
+
     if action == "set_line":
         coords = command.get("line")
-        if not isinstance(coords, list) or len(coords) != 4:
+        if not _valid_normalized_line(coords):
             await send_error(session, -1, "invalid_command")
             return True
         width, height = session.frame_size
@@ -476,11 +616,25 @@ async def handle_control(session: Session, text: str) -> bool:
         with session.lock:
             session.counter.reset()
             session.tracker.reset()
-    elif action in {"conf_down", "conf_up"} and detector is not None:
-        delta = -0.05 if action == "conf_down" else 0.05
-        detector.set_conf(detector.cfg.conf + delta)
+    elif action in {"conf_down", "conf_up", "iou_down", "iou_up"}:
+        key = "conf" if action.startswith("conf") else "iou"
+        delta = -0.05 if action.endswith("down") else 0.05
+        ok, err = _apply_settings_patch(session, {key: float(session.settings.get(key, 0.5)) + delta})
+        if not ok:
+            await send_error(session, -1, err or "invalid_setting")
+            return True
+    elif action in {"set", "set_settings"}:
+        ok, err = _apply_settings_patch(session, command.get("settings"))
+        if not ok:
+            await send_error(session, -1, err or "invalid_setting")
+            return True
+    elif action in {"ping", "get_state"}:
+        pass
+    else:
+        await send_error(session, -1, "unknown_command")
+        return True
     try:
-        await session.websocket.send_json({"ack": action})
+        await session.websocket.send_json({"ack": action, "settings": session_settings_snapshot(session)})
     except Exception:  # pragma: no cover
         session.closed = True
     return True
