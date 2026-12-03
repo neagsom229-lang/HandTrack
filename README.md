@@ -1,55 +1,122 @@
 # Retrolens
 
-Retrolens is a real-time people/object counting and hand-gesture portal application with two runtime modes:
+> Real-time people/object counting and hand-gesture portal platform for **desktop** and **web**.
 
-- **Desktop (local)**: OpenCV window, local webcam/video, counting + hand portal filters.
-- **Web (server + browser)**: browser captures camera via `getUserMedia`, streams JPEG frames over WebSocket, and receives server-side detection/counting results for overlay rendering.
+Retrolens combines YOLO11 detection, tracking/counting, and a browser-based live workflow so teams can run counting sessions from a local camera or a phone/browser connected to a server.
 
-The web path reuses the same detection/counting core while keeping session state isolated per client.
+---
 
-## Highlights
+## Table of Contents
 
-### Web
-- Live browser camera streaming (WebSocket, JPEG frames)
-- Per-session tracker/counts/settings isolation
-- Server-confirmed settings (conf/IoU/mode/line/zone/pause)
-- Line and zone counting with normalized geometry
-- Pause/resume with safe track handling
-- Camera flip (front/back), digital zoom (1x-4x), drag/pan, pinch zoom
-- Tap-to-lock target with auto-follow (when zoomed)
-- Screenshot (PNG with overlays), fullscreen, quality HUD
-- Reconnect with backoff and settings restore
+- [Overview](#overview)
+- [Core Capabilities](#core-capabilities)
+- [System Workflow](#system-workflow)
+- [Architecture](#architecture)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [Web Controls](#web-controls)
+- [API Reference](#api-reference)
+- [Deployment Workflow](#deployment-workflow)
+- [Testing](#testing)
+- [Performance Tuning](#performance-tuning)
+- [Known Limitations](#known-limitations)
+- [Project Structure](#project-structure)
 
-### Desktop
-- YOLO11 + ByteTrack counting
-- 11 hand-gesture portal filters (portal/both modes)
-- Native OpenCV UI, menu, keyboard controls, screenshots
-- Camera probing/profile cache and performance governor
+---
+
+## Overview
+
+| Mode | Best for | Runtime | Notes |
+|---|---|---|---|
+| **Desktop** | Local camera/video analysis, portal effects | `python main.py` | OpenCV UI, counting + portal/both |
+| **Web** | Phone/browser camera with remote server inference | `uvicorn server.app:app` | Browser streams JPEG frames over WebSocket; server returns boxes/counts/settings |
+
+**Current web focus:** reliable counting workflow, per-session isolation, server-confirmed controls, and mobile-friendly camera tools (flip/zoom/pan/target lock).
+
+---
+
+## Core Capabilities
+
+### Web Experience
+- **Live camera streaming:** browser `getUserMedia` -> WebSocket JPEG frames -> live overlay.
+- **Per-session isolation:** tracker, counts, and settings are scoped to each session.
+- **Server-confirmed controls:** confidence, IoU, mode, line, zone, pause are validated and confirmed by server.
+- **Counting tools:** draggable line, polygon zone, reset, pause/resume.
+- **Mobile targeting tools:** front/back camera flip, 1x-4x digital zoom, drag pan, pinch zoom, tap-to-lock target with auto-follow.
+- **Operator utilities:** screenshot (PNG with overlays), fullscreen, quality HUD, reconnect with backoff/settings restore.
+
+### Desktop Experience
+- **Detection + tracking:** YOLO11 + ByteTrack counting.
+- **Portal mode:** 11 hand-gesture portal filters (portal/both).
+- **Local UI controls:** menu, hotkeys, screenshot/fullscreen, camera probing/profile cache.
+- **Performance management:** adaptive stride/governor and hardware-aware defaults.
+
+---
+
+## System Workflow
+
+### Web Counting Workflow
+
+```mermaid
+flowchart LR
+    A[User opens web app] --> B[Login / token auth]
+    B --> C[Start camera stream]
+    C --> D[Browser sends JPEG frames over WS]
+    D --> E[Server validates + queues per session]
+    E --> F[YOLO inference + per-session tracker/counter]
+    F --> G[JSON result: boxes/counts/settings/quality]
+    G --> H[Browser overlay + HUD update]
+    H --> I{Operator action}
+    I -->|Draw line/zone| J[Server validates geometry]
+    I -->|Adjust conf/IoU/pause| K[Server confirms settings]
+    I -->|Zoom/pan/lock target| L[Client crop/view update]
+    J --> D
+    K --> D
+    L --> D
+```
+
+### Operator Workflow (Recommended)
+
+1. **Login** and start camera (back camera default on mobile).
+2. **Frame the target** using zoom/pan; flip camera if needed.
+3. **Draw line or zone** where action occurs.
+4. **Tune thresholds** (`Conf`, `IoU`) based on scene quality.
+5. **Lock target** when following a specific object/person.
+6. **Use pause/screenshot** for review, evidence, or adjustments.
+7. **Monitor HUD** (infer ms, RTT, JPEG size, recv FPS) for quality/performance.
+
+---
 
 ## Architecture
 
-```text
-Desktop:
-  camera thread -> inference -> render -> imshow (main thread)
-
-Web:
-  browser getUserMedia -> JPEG frames (WS /ws)
-    -> per-session inbox (maxsize=1) -> shared fair YOLO worker
-    -> JSON {boxes, counts, settings, quality} -> browser overlay
+```mermaid
+flowchart TB
+    subgraph Browser
+        U[Camera / UI Controls]
+        O[Overlay + HUD]
+    end
+    subgraph Server
+        WS[FastAPI WS /ws]
+        Q[Per-session inbox maxsize=1]
+        W[Shared inference worker]
+        T[Per-session ByteTracker + Counter]
+    end
+    U -->|JPEG frames + control messages| WS
+    WS --> Q --> W --> T --> WS
+    WS -->|boxes/counts/settings/quality| O
 ```
 
-Key design points:
-- Per-session `ByteTracker`/counter on server; upstream tracker IDs are not trusted across sessions.
-- Control messages are validated, rate-limited, and require auth.
-- JPEG decode/inference run in thread pools; asyncio loop stays responsive.
+**Design principles**
+- **Isolation first:** no shared tracker state across sessions.
+- **Server authority:** settings/geometry validated and confirmed server-side.
+- **Responsive loop:** decode/inference off asyncio loop; bounded queues.
+- **Safe controls:** auth required, message validation, rate limiting.
+
+---
 
 ## Quick Start
 
-### Prerequisites
-- Python 3.11 or 3.12 recommended (pinned torch wheels may not support newer versions)
-- Windows venv example below; Linux/macOS commands are similar
-
-### Desktop (local)
+### 1) Desktop (Local)
 
 ```bat
 cd /d "D:\Project\from Github\Hand-Trace\python-handtrack"
@@ -61,15 +128,14 @@ pip install -r requirements.txt
 python main.py --camera 0 --mode counting
 python main.py --camera 0 --mode both
 python main.py --source video.mp4 --no-display
-python main.py --list-cameras
 ```
 
-### Web (local)
+### 2) Web (Local)
 
 ```bat
 pip install -r requirements-server.txt
 
-REM Generate strong secrets (required: >=16 chars)
+REM Generate strong secrets (>=16 chars)
 python -c "import secrets; print(secrets.token_hex(24))"  REM AUTH_PASSWORD
 python -c "import secrets; print(secrets.token_hex(32))"  REM TOKEN_SECRET
 
@@ -78,121 +144,143 @@ set TOKEN_SECRET=<paste-generated-token-secret>
 set API_KEY=<paste-script-key>
 
 python -m uvicorn server.app:app --host 127.0.0.1 --port 8000 --ws-max-size 4194304
-REM Open http://127.0.0.1:8000 and log in
 ```
 
-### Web (ngrok)
+Open `http://127.0.0.1:8000`, log in, and start the camera.
+
+### 3) Web (ngrok)
 
 ```bat
 python -m uvicorn server.app:app --host 127.0.0.1 --port 8000 --ws-max-size 4194304
 ngrok http 8000
-REM Open the ngrok HTTPS URL and log in
 ```
 
-If behind a trusted proxy chain, set `TRUSTED_PROXY_IPS` (comma-separated). Default trusts loopback only.
+Open the ngrok HTTPS URL and log in.
 
-## Environment Variables
+---
 
-| Variable | Required | Purpose |
+## Configuration
+
+### Required Web Environment Variables
+
+| Variable | Required | Description |
 |---|---|---|
-| `AUTH_PASSWORD` | Yes (web) | Browser login password (>=16 chars, not default) |
-| `TOKEN_SECRET` | Yes (web) | Signed token secret (>=16 chars, not default) |
-| `API_KEY` | For scripts | Script auth via `X-API-Key` header (never in URL) |
+| `AUTH_PASSWORD` | Yes | Browser login password (>=16 chars) |
+| `TOKEN_SECRET` | Yes | Token signing secret (>=16 chars) |
+| `API_KEY` | For scripts | Script auth via `X-API-Key` header (never URL) |
 | `TRUSTED_PROXY_IPS` | When proxied | Trusted proxy IPs for client IP/rate limiting |
-| `TOKEN_TTL` | No | Token lifetime |
-| `CORS_ORIGINS` | No | Allowed CORS origins |
-| `MAX_SESSIONS` | No | Max concurrent sessions |
-| `RATE_LIMIT_PER_MIN` | No | Login/control rate limits |
-| `MAX_FRAME_BYTES` | No | Max incoming frame size |
-| `MODEL_WEIGHTS` | No | YOLO weights path |
-| `DEVICE` | No | `cpu` / CUDA device |
-| `IMGSZ` | No | Inference image size |
-| `CONF` / `IOU` | No | Detection thresholds |
-| `MIN_HITS` | No | Track confirmation hits |
-| `CLASSES` | No | Class filter list |
+
+### Optional Runtime Variables
+
+`TOKEN_TTL`, `CORS_ORIGINS`, `MAX_SESSIONS`, `RATE_LIMIT_PER_MIN`, `MAX_FRAME_BYTES`, `MODEL_WEIGHTS`, `DEVICE`, `IMGSZ`, `CONF`, `IOU`, `MIN_HITS`, `CLASSES`
+
+---
 
 ## Web Controls
 
 | Control | Action | Notes |
 |---|---|---|
-| `Tab` | Menu open/close | |
-| `H` | Hints on/off | |
+| `Tab` | Open/close menu | |
+| `H` | Toggle hints | |
 | `Q` | Disconnect | Confirmation dialog |
-| `M` | Mode | Web currently supports `COUNTING`; Portal/Both unavailable |
+| `M` | Mode | Web: `COUNTING` only (Portal/Both unavailable) |
 | `R` | Reset counts | |
 | `+ / -` | Confidence | Server-confirmed, debounced |
 | `[ / ]` | IoU | Server-confirmed, debounced |
-| `L` | Draw line | Drag; throttled updates + final send |
+| `L` | Draw line | Drag; throttled + final send |
 | `Z` | Draw zone | Click points; close near first point |
-| `S` | Screenshot | Browser-side PNG with overlays |
+| `S` | Screenshot | PNG with overlays |
 | `W` | Fullscreen | Fullscreen API or pseudo-fullscreen fallback |
-| `P` | Pause/Resume | P only (Space not used) |
-| `Esc` | Close menu/cancel draw/unlock target | |
-| Menu: Camera | Front/Back flip | Default back camera (`facingMode: environment`) |
-| Menu/Wheel/Pinch: Zoom + Pan | 1x-4x digital crop | Capture + overlay aligned; better small/off-center targets |
-| Tap target | Lock/follow | Tap box to lock; auto-pan when zoomed; Esc/tap empty unlock |
+| `P` | Pause/Resume | P only |
+| `Esc` | Close/cancel/unlock | Menu, draw, or locked target |
+| Menu: Camera | Front/Back | Default back camera on mobile |
+| Menu/Wheel/Pinch | Zoom + Pan | 1x-4x digital crop, aligned capture/overlay |
+| Tap box | Lock/follow target | Auto-pan follows when zoomed |
 
-Hotkeys are ignored while typing in inputs.
+---
 
-## Web API Endpoints
+## API Reference
 
-| Endpoint | Method | Purpose |
+| Endpoint | Method | Description |
 |---|---|---|
 | `/` | GET | Web UI |
-| `/auth/token` | POST | Password -> signed token |
+| `/auth/token` | POST | Exchange password for signed token |
 | `/health` | GET | Health/status |
 | `/metrics` | GET | Runtime metrics |
-| `/ws` | WS | Binary JPEG in / JSON results out |
+| `/ws` | WS | Binary JPEG in, JSON results out |
 
-## Deployment
+---
+
+## Deployment Workflow
 
 ### Docker / AWS
-- `Dockerfile` (CUDA), `Dockerfile.cpu`, `docker-compose.yml`
-- Full AWS guide: `deploy/aws/README.md`
-- Verified CPU + ngrok redeploy flow and checklist:
-  - `deploy/aws/README.md` (section 3b)
-  - `deploy/aws/checklist.md`
-  - `deploy/aws/redeploy-cpu-ngrok.sh`
 
-### Current CPU/ngrok invariants (verified flow)
-- CPU compose maps host `8001 -> container 8000`
-- ngrok must forward to host `8001`
-- Preserve `/opt/retrolens/.env` during redeploy
-- Use `DOCKER_BUILDKIT=0` if compose buildx is too old on host
+- `Dockerfile` (CUDA), `Dockerfile.cpu`, `docker-compose.yml`
+- AWS guide: `deploy/aws/README.md`
+- CPU + ngrok verified flow: `deploy/aws/README.md` (3b), `deploy/aws/checklist.md`, `deploy/aws/redeploy-cpu-ngrok.sh`
+
+### Verified CPU + ngrok Flow
+
+```mermaid
+flowchart LR
+    A[Local: git pull main] --> B[Package tar.gz with excludes]
+    B --> C[SCP to EC2 /tmp/retrolens.tar.gz]
+    C --> D[Verify /opt/retrolens/.env exists]
+    D --> E[Extract with --exclude=.env]
+    E --> F[Docker compose build/up cpu profile]
+    F --> G[Health check :8001/health]
+    G --> H[Verify ngrok forwards to 8001]
+    H --> I[External /health OK]
+```
+
+**Invariants**
+- CPU compose: host `8001 -> container 8000`
+- ngrok must forward to `8001`
+- Preserve `.env` on deploy
+- If buildx too old: `DOCKER_BUILDKIT=0`
+
+---
 
 ## Testing
 
 ```bat
-REM All tests (desktop + server, excluding browser tests by default config)
+REM Unit/server/protocol tests
 python -m pytest tests -q
 
-REM Browser tests (Playwright + Chromium required)
+REM Browser E2E tests (Playwright + Chromium)
 python -m pytest tests/test_browser.py -v
 ```
 
-Notes:
-- Browser tests cover login, reconnect, settings, line/zone/pause, screenshot/fullscreen/hotkeys, zoom/pan.
-- One known flaky timing test may appear intermittently: `test_browser_phase3_pause_line_zone` (passes in isolation).
+**Coverage includes:** auth/token flow, settings validation, per-session isolation, line/zone/pause, reconnect, screenshot/fullscreen/hotkeys, zoom/pan, target lock behaviors.
 
-## Performance & Tuning
+---
 
-- CPU baseline: `yolo11n`, `IMGSZ=480`, frame skip / adaptive stride
-- GPU: FP16/CUDA when available (desktop or CUDA Docker deployment)
-- For web, tune `IMGSZ`, `CONF`, `IOU`, and network quality (JPEG size/latency)
-- Use zoom/pan to improve small/distant target detection
+## Performance Tuning
+
+| Area | Recommendation |
+|---|---|
+| CPU inference | Start with `yolo11n`, `IMGSZ=480`, tune conf/IoU |
+| GPU inference | Use CUDA build/FP16 where available |
+| Web latency | Reduce JPEG size / imgsz, improve network, monitor HUD |
+| Counting quality | Use zoom/pan, place line/zone carefully, improve lighting |
+| Stability | Keep one pending frame per session; avoid control spam |
+
+---
 
 ## Known Limitations
 
-- **Web tracking parity:** web uses session-isolated centroid ByteTracker; local desktop uses Ultralytics tracker (`persist=True`). IDs/counts can differ in occlusion/crowd scenarios.
-- **Portal on web:** Portal/Both modes are unavailable on web (counting only).
-- **Long pause behavior:** long pause (>=3s) clears tracks but keeps totals; same person may get a new ID and Total unique may increase by 1 after `min_hits`. IDs are monotonic per session.
-- **Camera quality:** low light / low FPS cameras reduce detection stability.
-- **Flaky browser test:** `test_browser_phase3_pause_line_zone` can fail on timing; passes in isolation.
+- **Web vs desktop tracking parity:** web uses session-isolated centroid ByteTracker; desktop uses Ultralytics tracker (`persist=True`). IDs/counts can differ in occlusion/crowds.
+- **Web mode scope:** Portal/Both unavailable on web (counting only).
+- **Long pause behavior:** pause >=3s clears tracks but keeps totals; same person may get a new ID and Total unique may increase by 1 after `min_hits`. IDs are monotonic per session.
+- **Camera/environment:** low light / low FPS reduces detection stability.
+- **Flaky test:** `test_browser_phase3_pause_line_zone` may fail on timing; passes in isolation.
 
-## Project Structure (high level)
+---
+
+## Project Structure
 
 ```text
-server/          FastAPI + WS server, auth, validation, per-session state
+server/          FastAPI server, WS, auth, validation, session state
 web/             Browser UI (HTML/CSS/JS)
 counting/        Tracker/counter logic
 detector.py      YOLO detection/tracking wrapper
@@ -201,7 +289,10 @@ tests/           Unit, protocol, browser tests
 deploy/aws/      AWS deployment docs/scripts
 ```
 
-## License / Notes
+---
 
-- Keep `.env` and secrets out of git.
-- Model weights and runtime artifacts may be large; avoid committing generated tarballs/blobs.
+## Operational Notes
+
+- Never commit `.env`, secrets, or generated tarballs/artifacts.
+- For public exposure, prefer managed ingress (ALB/CloudFront + TLS + WAF) over ad-hoc tunnels.
+- Monitor `/health` and `/metrics`; add alerts for availability and error spikes.
