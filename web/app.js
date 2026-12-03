@@ -78,6 +78,7 @@
   function connect() {
     if (!running || !token) return;
     clearTimeout(reconnectTimer);
+    try { document.cookie = 'ngrok-skip-browser-warning=1; path=/'; } catch (_) {}
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const wsUrl = `${proto}://${location.host}/ws`;
     console.log('[retrolens] ws connect', { url: wsUrl, hasToken: Boolean(token) });

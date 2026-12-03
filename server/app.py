@@ -333,7 +333,7 @@ async def auth_token(request: Request) -> JSONResponse:
     Passwords and tokens are deliberately never logged. Five attempts per IP
     per minute are allowed, then login backs off exponentially.
     """
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request)
     allowed, retry_after = login_limiter.check(ip)
     if not allowed:
         return JSONResponse(
@@ -368,6 +368,18 @@ async def http_metrics() -> JSONResponse:
         metrics.to_dict, len(app.state.sessions), app.state.detector, app.state.ready.qsize()
     )
     return JSONResponse(data)
+
+
+def client_ip(scope) -> str:
+    """Best-effort client IP, honoring X-Forwarded-For behind proxies/ngrok."""
+    headers = getattr(scope, "headers", None)
+    forwarded = headers.get("x-forwarded-for") if headers else None
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    client = getattr(scope, "client", None)
+    return client.host if client else "unknown"
 
 
 def rate_limited(ip: str, hits: dict[str, deque[float]]) -> bool:
@@ -485,7 +497,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=4401, reason="authentication required")
         return
 
-    ip = websocket.client.host if websocket.client else "unknown"
+    ip = client_ip(websocket)
     hits: dict[str, deque[float]] = getattr(app.state, "rate_hits", None)
     if hits is None:
         hits = {}
