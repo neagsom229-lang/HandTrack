@@ -25,6 +25,13 @@
     login: document.getElementById('login'),
     password: document.getElementById('password'),
     loginBtn: document.getElementById('login-btn'),
+    menuBtn: document.getElementById('menu-btn'),
+    menu: document.getElementById('menu'),
+    menuClose: document.getElementById('menu-close'),
+    hintBar: document.getElementById('hint-bar'),
+    modeLabel: document.getElementById('mode-label'),
+    stateLabel: document.getElementById('state-label'),
+    detectValues: document.getElementById('detect-values'),
   };
 
   const TARGET_FPS = 12;
@@ -47,6 +54,9 @@
   let line = [0.15, 0.5, 0.85, 0.5];
   let dragging = -1;
   let boxes = [];
+  let showHints = false;
+  let confValue = 0.5;
+  let iouValue = 0.5;
 
   const colors = {
     person: '#4d9fff', car: '#ffb24d', bottle: '#54d6a0',
@@ -73,6 +83,60 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     cameraSize = `${vw}x${vh}`;
     ui.camera.textContent = cameraSize;
+  }
+
+  function isTypingTarget(el) {
+    if (!el) return false;
+    const tag = (el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+  }
+
+  function setMenu(open) {
+    ui.menu.classList.toggle('hidden', !open);
+    ui.menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function toggleMenu() { setMenu(ui.menu.classList.contains('hidden')); }
+
+  function setHints(next) {
+    showHints = next;
+    ui.hintBar.classList.toggle('hidden', !showHints);
+  }
+
+  function toggleHints() { setHints(!showHints); }
+
+  function updateDetectValues() {
+    ui.detectValues.textContent = `Conf ${confValue.toFixed(2)} ? IoU ${iouValue.toFixed(2)}`;
+  }
+
+  function setStateLabel(text) { ui.stateLabel.textContent = text; }
+
+  function stopSession(opts = {}) {
+    const disconnect = Boolean(opts.disconnect);
+    running = false;
+    clearInterval(captureTimer);
+    clearTimeout(reconnectTimer);
+    inFlight = false;
+    if (ws) {
+      try { ws.close(); } catch (_) {}
+    }
+    ws = null;
+    const stream = video.srcObject;
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    video.srcObject = null;
+    ui.start.disabled = !token;
+    ui.stop.disabled = true;
+    ui.dot.classList.remove('on');
+    if (disconnect) {
+      token = null;
+      ui.login.classList.remove('hidden');
+      ui.status.textContent = 'disconnected';
+      setStateLabel('IDLE');
+      ui.start.disabled = true;
+    } else {
+      ui.status.textContent = 'stopped';
+      setStateLabel('STOPPED');
+    }
   }
 
   function connect() {
@@ -294,6 +358,7 @@
       running = true;
       ui.start.disabled = true;
       ui.stop.disabled = false;
+      setStateLabel('COUNTING');
       connect();
       clearInterval(captureTimer);
       captureTimer = setInterval(capture, Math.round(1000 / TARGET_FPS));
@@ -303,18 +368,7 @@
     }
   });
 
-  ui.stop.addEventListener('click', () => {
-    running = false;
-    clearInterval(captureTimer);
-    if (ws) ws.close();
-    const stream = video.srcObject;
-    if (stream) stream.getTracks().forEach((track) => track.stop());
-    video.srcObject = null;
-    ui.start.disabled = false;
-    ui.stop.disabled = true;
-    ui.status.textContent = 'stopped';
-    ui.dot.classList.remove('on');
-  });
+  ui.stop.addEventListener('click', () => stopSession({ disconnect: false }));
 
   ui.loginBtn.addEventListener('click', async () => {
     ui.status.textContent = 'logging in';
@@ -332,15 +386,53 @@
       ui.password.value = '';
       ui.login.classList.add('hidden');
       ui.status.textContent = token ? 'authenticated' : 'disconnected';
+      ui.start.disabled = !token;
+      if (token) setStateLabel('READY');
       if (running) connect();
     } catch (err) {
       ui.status.textContent = 'login failed';
     }
   });
 
-  ui.reset.addEventListener('click', () => sendControl({ cmd: 'reset' }));
-  ui.confDown.addEventListener('click', () => sendControl({ cmd: 'conf_down' }));
-  ui.confUp.addEventListener('click', () => sendControl({ cmd: 'conf_up' }));
+  function handleAction(action) {
+    if (action === 'reset') { sendControl({ cmd: 'reset' }); return; }
+    if (action === 'conf_down') { confValue = Math.max(0.01, +(confValue - 0.05).toFixed(2)); updateDetectValues(); sendControl({ cmd: 'conf_down' }); return; }
+    if (action === 'conf_up') { confValue = Math.min(0.99, +(confValue + 0.05).toFixed(2)); updateDetectValues(); sendControl({ cmd: 'conf_up' }); return; }
+    if (action === 'disconnect') { stopSession({ disconnect: true }); setMenu(false); return; }
+    if (action === 'mode_counting') { ui.modeLabel.textContent = 'COUNTING'; return; }
+    // Phase 2+ actions: IoU/mode portal/pause/draw/filter/screenshot/fullscreen.
+    console.info('[retrolens] action not implemented yet', action);
+  }
+
+  ui.reset.addEventListener('click', () => handleAction('reset'));
+  ui.confDown.addEventListener('click', () => handleAction('conf_down'));
+  ui.confUp.addEventListener('click', () => handleAction('conf_up'));
+  ui.menuBtn.addEventListener('click', toggleMenu);
+  ui.menuClose.addEventListener('click', () => setMenu(false));
+  ui.menu.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-action]');
+    if (!btn || btn.disabled) return;
+    handleAction(btn.dataset.action);
+  });
+
+  addEventListener('keydown', (event) => {
+    if (isTypingTarget(event.target)) return;
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      toggleMenu();
+      return;
+    }
+    const k = event.key.toLower();
+    if (k === 'h') { toggleHints(); return; }
+    if (k === 'm') { handleAction('mode_counting'); return; }
+    if (k === 'r') { handleAction('reset'); return; }
+    if (k === '+' || k === '=') { handleAction('conf_up'); return; }
+    if (k === '-' || k === '_') { handleAction('conf_down'); return; }
+    if (k === 'escape') { setMenu(false); return; }
+    // [ ] L Z S W F are Phase 2+; ignore for now.
+  });
+
   addEventListener('resize', fit);
+  updateDetectValues();
   fit();
 })();

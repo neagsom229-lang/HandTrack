@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import secrets
 import subprocess
@@ -90,6 +91,7 @@ class Session:
     last_frame_id: int = 0
     frame_size: tuple[int, int] = (0, 0)
     closed: bool = False
+    control_times: deque[float] = field(default_factory=deque)
 
 
 class Metrics:
@@ -440,13 +442,56 @@ async def send_error(session: Session, frame_id: int, code: str) -> None:
         session.closed = True
 
 
+MAX_CONTROL_BYTES = 4096
+
+
+def _reject_nonfinite(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, (list, tuple)):
+        return any(_reject_nonfinite(v) for v in value)
+    if isinstance(value, dict):
+        return any(_reject_nonfinite(k) or _reject_nonfinite(v) for k, v in value.items())
+    return False
+
+
+def _valid_normalized_line(coords: Any) -> bool:
+    return (
+        isinstance(coords, list)
+        and len(coords) == 4
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in coords)
+        and all(0.0 <= float(v) <= 1.0 for v in coords)
+    )
+
+
+def _control_rate_limited(session: Session, limit: int = 60, window_s: float = 10.0) -> bool:
+    now = time.monotonic()
+    q = session.control_times
+    while q and now - q[0] > window_s:
+        q.popleft()
+    if len(q) >= limit:
+        return True
+    q.append(now)
+    return False
+
+
 async def handle_control(session: Session, text: str) -> bool:
     """Apply a JSON control message. Returns True when authenticated."""
+    if len(text.encode("utf-8", errors="ignore")) > MAX_CONTROL_BYTES:
+        await send_error(session, -1, "message_too_large")
+        return session.authenticated
+    if _control_rate_limited(session):
+        await send_error(session, -1, "control_rate_limited")
+        return session.authenticated
     try:
         command = json.loads(text)
     except ValueError:
         await send_error(session, -1, "invalid_command")
         return session.authenticated
+    if not isinstance(command, dict) or _reject_nonfinite(command):
+        await send_error(session, -1, "invalid_command")
+        return session.authenticated
+
     if command.get("cmd") == "auth":
         if tokens.validate(command.get("token")):
             session.authenticated = True
@@ -459,10 +504,14 @@ async def handle_control(session: Session, text: str) -> bool:
         return False
 
     action = command.get("cmd")
+    if not isinstance(action, str) or not action:
+        await send_error(session, -1, "invalid_command")
+        return True
+
     detector: Detector | None = app.state.detector
     if action == "set_line":
         coords = command.get("line")
-        if not isinstance(coords, list) or len(coords) != 4:
+        if not _valid_normalized_line(coords):
             await send_error(session, -1, "invalid_command")
             return True
         width, height = session.frame_size
@@ -479,6 +528,12 @@ async def handle_control(session: Session, text: str) -> bool:
     elif action in {"conf_down", "conf_up"} and detector is not None:
         delta = -0.05 if action == "conf_down" else 0.05
         detector.set_conf(detector.cfg.conf + delta)
+    elif action in {"ping", "get_state"}:
+        pass
+    else:
+        # Unknown but authenticated commands are ignored safely in Phase 1.
+        await send_error(session, -1, "unknown_command")
+        return True
     try:
         await session.websocket.send_json({"ack": action})
     except Exception:  # pragma: no cover
