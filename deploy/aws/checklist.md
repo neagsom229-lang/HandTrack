@@ -43,3 +43,12 @@ Open the site, log in with `AUTH_PASSWORD` from `/opt/retrolens/.env`, click Sta
 - [ ] Stop the instance when idle (compute stops, EBS continues).
 - [ ] Consider Spot for dev; release the Elastic IP if unused (~$3.6/mo idle).
 - [ ] Teardown: `docker compose down` → terminate instance → delete ALB/target group → release EIP → delete Route 53 record/hosted zone → delete ACM cert → delete CloudWatch alarms/logs/SNS → verify no running instances. Full list in `deploy/aws/README.md`.
+
+## CPU + ngrok redeploy (current verified flow)
+- [ ] `git pull origin main` locally; package tar excluding `.git`, venvs, `__pycache__`, `blobs`, `*.tar*`.
+- [ ] `scp` tar to EC2 `/tmp/retrolens.tar.gz`.
+- [ ] On EC2: confirm `/opt/retrolens/.env` exists; extract with `--exclude='.env'`.
+- [ ] `cd /opt/retrolens && sudo DOCKER_BUILDKIT=0 docker compose --profile cpu up -d --build retrolens-cpu`
+- [ ] Verify: `curl -s http://127.0.0.1:8001/health` returns `{"status":"ok","device":"cpu"}`.
+- [ ] Verify ngrok forwards to **8001**: `sudo systemctl cat ngrok.service` then `curl -s https://<ngrok-domain>/health`.
+- [ ] If ngrok returns 8012, update ngrok service port to 8001, `daemon-reload`, restart.

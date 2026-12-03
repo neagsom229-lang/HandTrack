@@ -68,6 +68,67 @@ Open `http://<elastic-ip>:8000/`, enter `AUTH_PASSWORD` in the login box and cli
 
 `restart: unless-stopped` in `docker-compose.yml` handles instance reboots. If you prefer systemd, create `/etc/systemd/system/retrolens.service` with `ExecStart=/usr/bin/docker compose -f /opt/retrolens/docker-compose.yml up -d` and enable it.
 
+## 3b. CPU EC2 + ngrok redeploy (verified flow)
+
+This is the current low-cost/headless web deployment flow (CPU Docker profile + ngrok). It is separate from the GPU ALB flow above.
+
+**Ports:** `docker-compose.yml` CPU profile maps host `8001 -> container 8000`. ngrok must forward to host `8001`.
+
+### Local (PowerShell)
+
+```powershell
+cd "D:\Project\from Github\Hand-Trace\python-handtrack"
+git pull origin main
+
+tar -czf retrolens_deploy.tar.gz `
+  --exclude=.git --exclude=.venv --exclude=.venv-1 --exclude=.venv-2 --exclude=.venv-3 `
+  --exclude=venv --exclude=__pycache__ --exclude=blobs --exclude=selftest_out `
+  --exclude=screenshots --exclude=*.tar --exclude=*.tar.gz .
+
+scp -i "$env:USERPROFILE\Downloads\smartscan1.pem" retrolens_deploy.tar.gz ec2-user@<ec2-ip>:/tmp/retrolens.tar.gz
+```
+
+### EC2
+
+```bash
+# 1) Confirm .env is present (never overwrite it)
+ls -la /opt/retrolens/.env
+
+# 2) Extract (preserve .env)
+sudo tar -xzf /tmp/retrolens.tar.gz -C /opt/retrolens --exclude='.env'
+
+# 3) Rebuild/restart CPU container
+cd /opt/retrolens
+sudo DOCKER_BUILDKIT=0 docker compose --profile cpu up -d --build retrolens-cpu
+
+# 4) Verify
+sudo docker inspect retrolens-cpu --format '{{.Created}}'
+curl -s http://127.0.0.1:8001/health
+```
+
+Or use the helper script after uploading/extracting the tarball:
+
+```bash
+sudo bash /opt/retrolens/deploy/aws/redeploy-cpu-ngrok.sh /tmp/retrolens.tar.gz
+```
+
+### ngrok (required for external URL)
+
+The ngrok service must forward to **8001**:
+
+```bash
+sudo systemctl cat ngrok.service
+# ExecStart should include ... http --domain=<domain> 8001
+sudo systemctl daemon-reload && sudo systemctl restart ngrok.service
+curl -s https://<your-ngrok-domain>/health
+```
+
+### Gotchas
+
+- If `docker compose ... --build` fails with `compose build requires buildx 0.17.0 or later`, use `DOCKER_BUILDKIT=0` as above.
+- If ngrok returns 8012/connection refused, check `docker compose` port mapping and ngrok target port match (`8001`).
+- Keep `.env` on server; never commit it. Required: `AUTH_PASSWORD`, `TOKEN_SECRET`, and `API_KEY` for scripts.
+
 ## 4. HTTPS — option A: ALB + ACM + Route 53 (recommended)
 
 1. **ACM certificate:** Certificate Manager → *Request a public certificate* → `count.example.com` (and optionally `*.example.com`) → DNS validation → add the CNAME records it shows.
