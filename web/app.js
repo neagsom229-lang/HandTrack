@@ -12,6 +12,8 @@
     total: document.getElementById('person-total'),
     classes: document.getElementById('classes'),
     line: document.getElementById('line-counts'),
+    zone: document.getElementById('zone-counts'),
+    qualityHud: document.getElementById('quality-hud'),
     dot: document.getElementById('dot'),
     status: document.getElementById('status'),
     fps: document.getElementById('fps'),
@@ -209,7 +211,10 @@
         return;
       }
       if (ui.status.textContent !== 'connected') {
-        ui.status.textContent = 'connected';
+        const st = ui.status.textContent || '';
+        if (st === '' || st.startsWith('ws ') || st.startsWith('error') || st === 'connecting' || st.includes('retry')) {
+          ui.status.textContent = 'connected';
+        }
         ui.dot.classList.add('on');
       }
 
@@ -590,7 +595,7 @@
     a.download = screenshotName();
     a.href = c.toDataURL('image/png');
     a.click();
-    ui.status.textContent = 'screenshot saved';
+    ui.status.textContent = 'screenshot saved (iPhone: if opened in tab, long-press/Share)';
   }
 
   let pseudoFullscreen = false;
@@ -607,9 +612,9 @@
         const el = document.documentElement;
         if (el.requestFullscreen) await el.requestFullscreen();
         else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-        else { pseudoFullscreen = true; syncFullscreenUi(); return; }
+        else { pseudoFullscreen = true; syncFullscreenUi(); ui.status.textContent = 'fullscreen fallback (pseudo)'; return; }
       } else {
-        if (pseudoFullscreen) { pseudoFullscreen = false; syncFullscreenUi(); return; }
+        if (pseudoFullscreen) { pseudoFullscreen = false; syncFullscreenUi(); ui.status.textContent = 'fullscreen off'; return; }
         if (document.exitFullscreen) await document.exitFullscreen();
         else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
       }
