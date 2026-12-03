@@ -53,6 +53,7 @@
   let cameraSize = '--';
   let cameraFacing = 'environment'; // 'environment' = back, 'user' = front
   let zoom = 1.0;
+  let panX = 0.5, panY = 0.5; // crop center in full-frame normalized coords
   const ZOOM_MIN = 1.0, ZOOM_MAX = 4.0, ZOOM_STEP = 0.25;
   let lastLatency = 0;
   let lastJpegBytes = 0;
@@ -64,6 +65,9 @@
   let drawMode = 'none'; // none | line | zone
   let zoneDraft = [];
   let dragging = -1;
+  let panning = false, panPointerId = null, panStartClient = null, panStartCenter = null;
+  const activePointers = new Map();
+  let pinching = false, pinchStartDist = 0, pinchStartZoom = 1, pinchStartCenter = null, pinchStartPan = null;
   let boxes = [];
   let showHints = false;
   let confirmed = { conf: 0.5, iou: 0.5, mode: 'counting', paused: false, settings_version: 0, portal_available: false, line_norm: null, zone_norm: null };
@@ -77,36 +81,52 @@
     cup: '#d688ff', chair: '#ff8a8a',
   };
 
+  function clamp01(v) { return Math.min(1, Math.max(0, v)); }
   function cropRect() {
     const s = 1 / zoom;
-    return { x: (1 - s) / 2, y: (1 - s) / 2, w: s, h: s };
+    const x = clamp01(panX - s / 2); const y = clamp01(panY - s / 2);
+    const cx = Math.min(x, 1 - s); const cy = Math.min(y, 1 - s);
+    return { x: Math.max(0, cx), y: Math.max(0, cy), w: s, h: s };
   }
-  function convertCropNorm(pt, fromZoom, toZoom) {
-    const fullX = 0.5 + (pt[0] - 0.5) / fromZoom;
-    const fullY = 0.5 + (pt[1] - 0.5) / fromZoom;
-    return [0.5 + (fullX - 0.5) * toZoom, 0.5 + (fullY - 0.5) * toZoom];
+  function convertCropNorm(pt, fromCrop, toCrop) {
+    const fullX = fromCrop.x + pt[0] * fromCrop.w;
+    const fullY = fromCrop.y + pt[1] * fromCrop.h;
+    return [(fullX - toCrop.x) / toCrop.w, (fullY - toCrop.y) / toCrop.h];
   }
-  function clamp01(v) { return Math.min(1, Math.max(0, v)); }
   function updateZoomUi() {
     const el = document.getElementById('zoom-label');
     if (el) el.textContent = `${zoom.toFixed(2).replace(/\.00$/,'.0').replace(/(\.\d)0$/, '$1')}x`;
     window.__retrolens.zoom = zoom;
   }
-  function setZoom(next) {
+  function applyCropChange(oldCrop, newCrop) {
+    line = [convertCropNorm([line[0],line[1]], oldCrop, newCrop), convertCropNorm([line[2],line[3]], oldCrop, newCrop)].flat().map(clamp01);
+    if (zone && zone.length) zone = zone.map(p => convertCropNorm(p, oldCrop, newCrop).map(clamp01));
+    if (zoneDraft && zoneDraft.length) zoneDraft = zoneDraft.map(p => convertCropNorm(p, oldCrop, newCrop).map(clamp01));
+  }
+  function setZoom(next, silent=false) {
     const nz = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next / ZOOM_STEP) * ZOOM_STEP));
     if (Math.abs(nz - zoom) < 0.001) return;
-    const oldZ = zoom;
+    const oldCrop = cropRect();
     zoom = nz;
-    // convert line/zone to new crop space so they stay at same full-frame position
-    line = [convertCropNorm([line[0],line[1]], oldZ, zoom), convertCropNorm([line[2],line[3]], oldZ, zoom)].flat().map(clamp01);
-    if (zone && zone.length) zone = zone.map(p => convertCropNorm(p, oldZ, zoom).map(clamp01));
-    if (zoneDraft && zoneDraft.length) zoneDraft = zoneDraft.map(p => convertCropNorm(p, oldZ, zoom).map(clamp01));
+    if (zoom === 1) { panX = 0.5; panY = 0.5; }
+    const newCrop = cropRect();
+    applyCropChange(oldCrop, newCrop);
     updateZoomUi();
-  window.__retrolens.setZoom = setZoom;
+    window.__retrolens.panX = panX; window.__retrolens.panY = panY;
     fit();
-    // resend geometry in new crop space
-    sendLineThrottled(true);
-    if (zone.length >= 3) sendControl({ cmd: 'set_zone', zone: zone.map(p => [p[0], p[1]]) });
+    if (!silent) { sendLineThrottled(true); if (zone.length >= 3) sendControl({ cmd: 'set_zone', zone: zone.map(p => [p[0], p[1]]) }); }
+    draw();
+  }
+  function setPan(nx, ny, silent=false) {
+    const oldCrop = cropRect();
+    panX = nx; panY = ny;
+    const newCrop = cropRect();
+    panX = newCrop.x + newCrop.w / 2; panY = newCrop.y + newCrop.h / 2;
+    window.__retrolens.panX = panX; window.__retrolens.panY = panY;
+    if (Math.abs(oldCrop.x-newCrop.x)<0.0001 && Math.abs(oldCrop.y-newCrop.y)<0.0001) { fit(); return; }
+    applyCropChange(oldCrop, newCrop);
+    fit();
+    if (!silent) { sendLineThrottled(true); if (zone.length >= 3) sendControl({ cmd: 'set_zone', zone: zone.map(p => [p[0], p[1]]) }); }
     draw();
   }
 
@@ -118,13 +138,16 @@
     const h = Math.max(1, Math.floor(vh * scale));
     const left = Math.floor((innerWidth - w) / 2);
     const top = Math.floor((innerHeight - h) / 2);
+    const cr = cropRect();
+    const tx = -cr.x * w * zoom;
+    const ty = -cr.y * h * zoom;
     for (const el of [video, overlay]) {
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
       el.style.left = `${left}px`;
       el.style.top = `${top}px`;
-      el.style.transformOrigin = 'center center';
-      el.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
+      el.style.transformOrigin = '0 0';
+      el.style.transform = zoom === 1 && panX === 0.5 && panY === 0.5 ? '' : `translate(${tx}px, ${ty}px) scale(${zoom})`;
     }
     const dpr = Math.min(2, devicePixelRatio || 1);
     overlay.width = Math.floor(w * dpr);
@@ -500,6 +523,17 @@
   }
 
   overlay.addEventListener('pointerdown', (event) => {
+    activePointers.set(event.pointerId, {x:event.clientX, y:event.clientY});
+    if (activePointers.size === 2) {
+      const pts = [...activePointers.values()];
+      pinchStartDist = Math.hypot(pts[0].x-pts[1].x, pts[0].y-pts[1].y);
+      pinchStartZoom = zoom;
+      pinchStartCenter = { x: (pts[0].x+pts[1].x)/2, y: (pts[0].y+pts[1].y)/2 };
+      pinchStartPan = { x: panX, y: panY };
+      pinching = true; panning = false; dragging = -1;
+      return;
+    }
+    if (pinching) return;
     const [x, y] = pointerPos(event);
     const rect = overlay.getBoundingClientRect();
     if (drawMode === 'zone') {
@@ -540,8 +574,32 @@
       const dy = event.clientY - rect.top - py;
       if (Math.hypot(dx, dy) < 24) { dragging = i; overlay.setPointerCapture(event.pointerId); return; }
     }
+    if (zoom > 1) {
+      panning = true; panPointerId = event.pointerId;
+      panStartClient = [event.clientX, event.clientY];
+      panStartCenter = [panX, panY];
+      overlay.setPointerCapture(event.pointerId);
+    }
   });
   overlay.addEventListener('pointermove', (event) => {
+    if (activePointers.has(event.pointerId)) activePointers.set(event.pointerId, {x:event.clientX, y:event.clientY});
+    if (pinching && activePointers.size >= 2) {
+      const pts = [...activePointers.values()].slice(0,2);
+      const dist = Math.hypot(pts[0].x-pts[1].x, pts[0].y-pts[1].y);
+      if (pinchStartDist > 0) setZoom(pinchStartZoom * (dist / pinchStartDist), true);
+      const mid = { x: (pts[0].x+pts[1].x)/2, y: (pts[0].y+pts[1].y)/2 };
+      const w = overlay.clientWidth * zoom; const h = overlay.clientHeight * zoom;
+      if (w > 0 && h > 0) setPan(pinchStartPan.x - (mid.x-pinchStartCenter.x)/w, pinchStartPan.y - (mid.y-pinchStartCenter.y)/h, true);
+      return;
+    }
+    if (panning && event.pointerId === panPointerId) {
+      const dx = event.clientX - panStartClient[0];
+      const dy = event.clientY - panStartClient[1];
+      const w = overlay.clientWidth * zoom;
+      const h = overlay.clientHeight * zoom;
+      setPan(panStartCenter[0] - dx / w, panStartCenter[1] - dy / h);
+      return;
+    }
     const [x, y] = pointerPos(event);
     if (dragging === 2) {
       line[2] = x; line[3] = y;
@@ -555,7 +613,15 @@
     draw();
     sendLineThrottled(false);
   });
+  overlay.addEventListener('pointercancel', (event) => { activePointers.delete(event.pointerId); if (activePointers.size < 2) pinching = false; if (panning && event.pointerId === panPointerId) { panning=false; panPointerId=null; } if (dragging>=0) { dragging=-1; } });
   overlay.addEventListener('pointerup', (event) => {
+    activePointers.delete(event.pointerId);
+    if (pinching && activePointers.size < 2) { pinching = false; sendLineThrottled(true); if (zone.length>=3) sendControl({cmd:'set_zone',zone:zone.map(p=>[p[0],p[1]])}); return; }
+    if (panning && event.pointerId === panPointerId) {
+      panning = false; panPointerId = null;
+      try { overlay.releasePointerCapture(event.pointerId); } catch (_) {}
+      return;
+    }
     if (dragging < 0) return;
     const wasDrawing = dragging === 2;
     dragging = -1;
@@ -795,4 +861,8 @@
   }, { passive: false });
   updateDetectValues();
   fit();
+  window.__retrolens.setZoom = setZoom;
+  window.__retrolens.setPan = setPan;
+  window.__retrolens.getPan = () => ({panX, panY});
+  window.__retrolens.panX = panX; window.__retrolens.panY = panY;
 })();

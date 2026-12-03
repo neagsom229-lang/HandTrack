@@ -713,3 +713,33 @@ def test_browser_zoom_controls():
             browser.close()
     finally:
         stop_server(server, thread)
+
+@pytest.mark.browser
+def test_browser_zoom_pan():
+    """Pan moves crop when zoomed; reset returns to center."""
+    server, thread = start_server()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.goto(BASE)
+            page.fill("#password", PASSWORD); page.click("#login-btn")
+            page.wait_for_function("document.getElementById('login').classList.contains('hidden')", timeout=10000)
+            page.click("#start")
+            page.wait_for_function("window.__retrolens.responses >= 5", timeout=30000)
+            page.evaluate("window.__retrolens.setZoom(2)")
+            page.wait_for_function("window.__retrolens.zoom === 2", timeout=5000)
+            before = page.evaluate("window.__retrolens.getPan()")
+            page.evaluate("window.__retrolens.setPan(0.6, 0.6)")
+            page.wait_for_timeout(200)
+            after = page.evaluate("window.__retrolens.getPan()")
+            assert after["panX"] > before["panX"]
+            assert after["panY"] > before["panY"]
+            # reset zoom returns center
+            page.evaluate("window.__retrolens.setZoom(1)")
+            page.wait_for_function("window.__retrolens.zoom === 1", timeout=5000)
+            p = page.evaluate("window.__retrolens.getPan()")
+            assert abs(p["panX"] - 0.5) < 0.01 and abs(p["panY"] - 0.5) < 0.01
+            browser.close()
+    finally:
+        stop_server(server, thread)
